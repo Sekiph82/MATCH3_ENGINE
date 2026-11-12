@@ -219,8 +219,7 @@ namespace Match3.Engine.Runtime.LiveOps
         /// in every placeholder profile) AND the matching enabled LiveOps flag (TimedMode / EndlessMode) through
         /// FeatureFlagGate, which is the remote kill switch. LiveOpsFeature has no Challenge member yet
         /// (FeatureFlagGate.cs is outside ENG-M20-015), so Challenge rides "timed" + TimedMode.
-        /// Note: GameProfile currently rejects "timed" together with "endless", so one title can offer Time Attack
-        /// (and Challenge) OR Endless, not both; that rule is reported for an owner/lead decision, not changed here.
+        /// A title may enable "timed" and "endless" together, offering Time Attack, Challenge and Endless at once.
         /// </summary>
         public static bool CanStart(GameProfile profile, GameModeKind kind, FeatureFlagRecord flag,
             FeatureFlagPolicy policy, out string reason)

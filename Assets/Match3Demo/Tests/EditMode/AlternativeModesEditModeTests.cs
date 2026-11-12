@@ -615,9 +615,23 @@ namespace Match3.Engine.Demo.Tests
             var ex = Assert.Throws<InvalidOperationException>(() => ModeSession.Start(Profile(Game), TimeAttack(), 7, Start,
                 Sdk(TimeAttack()), Flag(GameModeKind.TimeAttack), FeatureFlagPolicy.Default));
             Assert.IsTrue(ex.Message.Contains("ProfileFeatureDisabled"));
-            // Existing GameProfiles rule (not changed here, reported for an owner/lead decision): one title cannot
-            // enable both timed and endless, so it cannot offer Time Attack and Endless together.
-            Assert.Throws<ArgumentException>(() => Profile(Game, "timed", "endless"));
+        }
+
+        [Test]
+        public void OneTitle_CanOfferTimeAttackChallengeAndEndlessTogether()
+        {
+            var both = Profile(Game, "timed", "endless");
+            foreach (var kind in new[] { GameModeKind.TimeAttack, GameModeKind.Challenge, GameModeKind.Endless })
+            {
+                Assert.IsTrue(AlternativeModeGate.CanStart(both, kind, Flag(kind), FeatureFlagPolicy.Default, out var reason),
+                    kind + " " + reason);
+                Assert.IsFalse(AlternativeModeGate.CanStart(both, kind, Flag(kind, false), FeatureFlagPolicy.Default, out reason));
+                Assert.AreEqual("FeatureFlagDisabled", reason, "each mode keeps its own default-OFF kill switch");
+            }
+            Assert.AreEqual(ModePhase.Running, ModeSession.Start(both, TimeAttack(), 7, Start, Sdk(TimeAttack()),
+                Flag(GameModeKind.TimeAttack), FeatureFlagPolicy.Default).Phase);
+            Assert.AreEqual(ModePhase.Running, ModeSession.Start(both, Endless(), 7, Start, Sdk(Endless()),
+                Flag(GameModeKind.Endless), FeatureFlagPolicy.Default).Phase);
         }
     }
 

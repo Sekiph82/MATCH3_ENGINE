@@ -126,8 +126,8 @@ namespace Match3.Engine.Runtime
                 throw new ArgumentException("Invalid enabled feature.", nameof(enabled));
             if (flags.GroupBy(x => x.Id, StringComparer.Ordinal).Any(g => g.Count() > 1))
                 throw new ArgumentException("Duplicate enabled feature.", nameof(enabled));
-            if (flags.Any(x => x.Id == "timed") && flags.Any(x => x.Id == "endless"))
-                throw new ArgumentException("Timed and endless are mutually exclusive.", nameof(enabled));
+            // "timed" and "endless" may be enabled together: ENG-M20-015 requires both modes to be independently
+            // playable on the same title (lead decision 2026-11-12; the old M01 exclusivity was not an owner rule).
 
             Id = id;
             ThemeBindingKey = themeBindingKey;

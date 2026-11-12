@@ -82,14 +82,17 @@ namespace Match3.Engine.Tests
         }
 
         [Test]
-        public void DuplicateAndConflictingFeatureFlagsAreRejected()
+        public void DuplicateAndInvalidFeatureFlagsAreRejected_TimedAndEndlessMayCoexist()
         {
             Assert.Throws<ArgumentException>(() => new GameProfile("Garage_Legends", "placeholder.garage",
                 ProfileAgeRule.General, ProfileContentChannel.Development,
                 new[] { new FeatureFlag("egg", V1), new FeatureFlag("egg", V1) }));
-            Assert.Throws<ArgumentException>(() => new GameProfile("Garage_Legends", "placeholder.garage",
+            // ENG-M20-015: Time Attack and Endless are both playable on one title.
+            var both = new GameProfile("Garage_Legends", "placeholder.garage",
                 ProfileAgeRule.General, ProfileContentChannel.Development,
-                new[] { new FeatureFlag("timed", V1), new FeatureFlag("endless", V1) }));
+                new[] { new FeatureFlag("timed", V1), new FeatureFlag("endless", V1) });
+            Assert.That(both.IsEnabled("timed", V1), Is.True);
+            Assert.That(both.IsEnabled("endless", V1), Is.True);
             Assert.Throws<ArgumentException>(() => new GameProfile("Garage_Legends", "placeholder.garage",
                 ProfileAgeRule.General, ProfileContentChannel.Development,
                 new[] { default(FeatureFlag) }));
