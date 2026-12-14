@@ -1,0 +1,165 @@
+{
+  "schemaVersion": "1.0",
+  "producerId": "engine-fixture/m24-009",
+  "gameId": "The_Fractured_Realms",
+  "items": [
+    {
+      "contentKind": "World",
+      "contentId": "demo.world.1",
+      "contentVersion": 1,
+      "payload": {
+        "order": 1
+      },
+      "payloadSha256": "a781679e01308cfef90983a4c1350319a7e3993c3a3f5a8c8439781a326d7c8d"
+    },
+    {
+      "contentKind": "World",
+      "contentId": "demo.world.2",
+      "contentVersion": 1,
+      "payload": {
+        "order": 2
+      },
+      "payloadSha256": "cfffdf09bccf4a6136b4232ccf442edd05372b454ff140d206a460124c9d4fe2"
+    },
+    {
+      "contentKind": "Level",
+      "contentId": "demo.level.0001",
+      "contentVersion": 1,
+      "payload": {
+        "worldId": "demo.world.1",
+        "order": 1,
+        "moves": 12,
+        "objectives": [
+          {
+            "kind": "CollectPiece",
+            "targetId": "piece.a",
+            "count": 12
+          }
+        ],
+        "obstacleIds": []
+      },
+      "payloadSha256": "b575c6903ccefbf26868690f37faeb9070470c40dacfabc2a77553236695e206"
+    },
+    {
+      "contentKind": "Level",
+      "contentId": "demo.level.0002",
+      "contentVersion": 1,
+      "payload": {
+        "worldId": "demo.world.1",
+        "order": 2,
+        "moves": 14,
+        "objectives": [
+          {
+            "kind": "CollectPiece",
+            "targetId": "piece.b",
+            "count": 15
+          },
+          {
+            "kind": "ClearObstacle",
+            "targetId": "obstacle.crate",
+            "count": 4
+          }
+        ],
+        "obstacleIds": [
+          "obstacle.crate"
+        ]
+      },
+      "payloadSha256": "1ef801126994cb31ce07aa712355c252add70753769567d7e22ce0b0d9a9e919"
+    },
+    {
+      "contentKind": "Level",
+      "contentId": "demo.level.0003",
+      "contentVersion": 1,
+      "payload": {
+        "worldId": "demo.world.1",
+        "order": 3,
+        "moves": 16,
+        "objectives": [
+          {
+            "kind": "ClearObstacle",
+            "targetId": "obstacle.crate",
+            "count": 8
+          },
+          {
+            "kind": "CollectPiece",
+            "targetId": "piece.c",
+            "count": 10
+          }
+        ],
+        "obstacleIds": [
+          "obstacle.crate"
+        ]
+      },
+      "payloadSha256": "f84055a967857990d7c0bfc1b6f9005a54d4f18714c9b4b6a488871f9431933a"
+    },
+    {
+      "contentKind": "Level",
+      "contentId": "demo.level.0004",
+      "contentVersion": 1,
+      "payload": {
+        "worldId": "demo.world.2",
+        "order": 1,
+        "moves": 15,
+        "objectives": [
+          {
+            "kind": "RescueDrop",
+            "targetId": "drop.item",
+            "count": 3
+          },
+          {
+            "kind": "CollectPiece",
+            "targetId": "piece.a",
+            "count": 12
+          }
+        ],
+        "obstacleIds": []
+      },
+      "payloadSha256": "ff82bf36a3821d47327d2d16072aae237f1653ca24aa5fbf30c0cf5ab19b63f8"
+    },
+    {
+      "contentKind": "Level",
+      "contentId": "demo.level.0005",
+      "contentVersion": 1,
+      "payload": {
+        "worldId": "demo.world.2",
+        "order": 2,
+        "moves": 18,
+        "objectives": [
+          {
+            "kind": "CollectPiece",
+            "targetId": "piece.d",
+            "count": 20
+          }
+        ],
+        "obstacleIds": []
+      },
+      "payloadSha256": "52192ea25dbd0aecf395690b32badd0f19561f33c407b2cd0e2860a5a14d9d84"
+    },
+    {
+      "contentKind": "Level",
+      "contentId": "demo.level.0006",
+      "contentVersion": 1,
+      "payload": {
+        "worldId": "demo.world.2",
+        "order": 3,
+        "moves": 20,
+        "objectives": [
+          {
+            "kind": "ClearObstacle",
+            "targetId": "obstacle.crate",
+            "count": 10
+          },
+          {
+            "kind": "RescueDrop",
+            "targetId": "drop.item",
+            "count": 4
+          }
+        ],
+        "obstacleIds": [
+          "obstacle.crate"
+        ]
+      },
+      "payloadSha256": "b2ac82ccbba2979f963c35bdf0af08751da25bb10dff30da7a9b58b9bd3fbad9"
+    }
+  ]
+}
