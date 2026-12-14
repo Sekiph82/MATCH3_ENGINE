@@ -12,7 +12,8 @@ all five profiles. Skipped, Inconclusive, missing, duplicated, unexpected or fai
 
 tree=clean means: `git status --porcelain` lists nothing but untracked ServerData/ (repo root) and an unstaged
 modification of ProjectSettings/ProjectAuditorSettings.asset (the only file Unity rewrites before the tests run; listed
-in gen=); no git-ignored file exists under Assets/ and no git-ignored code file under Packages/; and no index entry is
+in gen=); no git-ignored file exists under Assets/ and no git-ignored code file or
+precompiled .dll under Packages/; and no index entry is
 marked skip-worktree or assume-unchanged. why= names the checks that fired (status, ignored, flags).
 defs= hashes the compile-affecting ProjectSettings.asset sections (COMPILE_SETTINGS_KEYS); src= hashes every
 .cs/.asmdef/.asmref/.rsp under Assets/ and Packages/ (tracked, untracked or ignored), Packages/manifest.json and those
@@ -52,7 +53,8 @@ CODE_EXTENSIONS = (".cs", ".asmdef", ".asmref", ".rsp")
 SETTINGS_FILE = "ProjectSettings/ProjectSettings.asset"
 COMPILE_SETTINGS_KEYS = ("scriptingDefineSymbols", "additionalCompilerArguments", "allowUnsafeCode", "apiCompatibilityLevel",
                          "apiCompatibilityLevelPerPlatform", "editorAssembliesCompatibilityLevel",
-                         "useDeterministicCompilation", "suppressCommonWarnings", "scriptingRuntimeVersion")
+                         "useDeterministicCompilation", "suppressCommonWarnings", "scriptingRuntimeVersion",
+                         "scriptingBackend", "activeInputHandler")
 # Must equal SourceInfo.UnityGeneratedFiles in the fixture: the only tracked file Unity rewrites before the tests run.
 UNITY_GENERATED_FILES = frozenset(("ProjectSettings/ProjectAuditorSettings.asset",))
 NAME = re.compile(r"^" + re.escape(FIXTURE) + r'\.(M24_001_\d\d_\w+)(?:\("([^"]*)"\))?$')

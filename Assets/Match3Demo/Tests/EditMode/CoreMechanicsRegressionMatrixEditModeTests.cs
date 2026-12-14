@@ -926,14 +926,14 @@ namespace Match3.Engine.Demo.Tests
             {
                 "scriptingDefineSymbols", "additionalCompilerArguments", "allowUnsafeCode", "apiCompatibilityLevel",
                 "apiCompatibilityLevelPerPlatform", "editorAssembliesCompatibilityLevel", "useDeterministicCompilation",
-                "suppressCommonWarnings", "scriptingRuntimeVersion",
+                "suppressCommonWarnings", "scriptingRuntimeVersion", "scriptingBackend", "activeInputHandler",
             };
 
             private static readonly string[] CodeExtensions = { ".cs", ".asmdef", ".asmref", ".rsp" };
 
             /// <summary>tree=clean only if `git status --porcelain` lists nothing except untracked ServerData/ and unstaged
             /// modifications of the named UnityGeneratedFiles (why=status otherwise), no git-ignored file of any kind exists
-            /// under Assets/ and no git-ignored code file under Packages/ (why=ignored), and no index entry is marked
+            /// under Assets/ and no git-ignored code file or precompiled .dll under Packages/ (why=ignored), and no index entry is marked
             /// skip-worktree or assume-unchanged (why=flags), since those hide edits from `git status`.
             /// src= hashes every working-tree .cs/.asmdef/.asmref/.rsp file under Assets/ and Packages/ (tracked, untracked
             /// or ignored), Packages/manifest.json and the compile settings sections of ProjectSettings.asset (CRLF
@@ -969,7 +969,8 @@ namespace Match3.Engine.Demo.Tests
                         dirty = true;
                     }
                     if (dirty) why.Add("status");
-                    if (ignored.Split('\0').Any(f => f.StartsWith("Assets/", StringComparison.Ordinal) || IsCode(f))) why.Add("ignored");
+                    if (ignored.Split('\0').Any(f => f.StartsWith("Assets/", StringComparison.Ordinal) || IsCode(f) ||
+                            f.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))) why.Add("ignored");
                     // `git ls-files -v`: a lowercase tag is assume-unchanged, S/s is skip-worktree.
                     if (flags.Split('\0').Any(e => e.Length > 1 && (char.IsLower(e[0]) || e[0] == 'S'))) why.Add("flags");
                     generated.Sort(StringComparer.Ordinal);
