@@ -26,8 +26,10 @@ namespace Match3.Engine.Tests.Editor
     // Class = works ? (shipped ? IMPLEMENTED_AND_ENABLED_BY_POLICY : IMPLEMENTED_BUT_DISABLED_BY_POLICY) : FAIL.
     // A row that is not produced is NOT_TESTED and fails both this fixture (case 00 + per-case Expected table) and
     // Tools/AssertM24FeatureMatrixTests.py (union of rows per profile must equal the required set exactly).
-    // Ads, IAP, telemetry, friends/invites, public rankings, Game Center and Play Games are verified at the
-    // disabled-path level only; their SDK/backends are recorded SDK_NOT_VERIFIED. Two further classes keep gates honest
+    // Ads, IAP, telemetry, friends/invites, Game Center and Play Games are verified at the disabled-path level only;
+    // public_rankings is scope FULL (positive path: in-engine TournamentService.Leaderboard standings under an adult social
+    // opt-in; shipped-off, child and Wonder_Pop refusal paths) but it ships OFF and its leaderboard backend is
+    // SDK_NOT_VERIFIED, as are all the other SDK/backends. Two further classes keep gates honest
     // (QA B1/B2): GATE_PERMITS_ADULT_CONSENT_ACTIVATION_NOT_VERIFIED (ad-eligibility and analytics-consent gates permit an
     // adult with consent under the owner business profile; no SDK/serving; activation owner-reserved) and
     // GATE_ONLY_FEATURE_NOT_IMPLEMENTED (refusal gates exist, the feature runtime does not). Neither passes go-live alone. Nothing monetization-related is
