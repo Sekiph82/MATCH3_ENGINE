@@ -187,7 +187,7 @@ namespace Match3.Engine.Tests.Editor
             {
                 var e = Assert.Throws<InvalidOperationException>(() => stage(), name);
                 Assert.AreSame(v1, RemoteReleasePlanner.SelectOffline(state, null), name + " keeps the verified active pack");
-                packOutcomes.Add(name + "=" + e.Message.Split('\n')[0]);
+                packOutcomes.Add(name + "=" + e.Message.Replace("\r", string.Empty).Split('\n')[0].Trim());
             }
 
             var m2 = PackManifest(game, 2, "v2", PackBytes("v2"));
@@ -437,7 +437,8 @@ namespace Match3.Engine.Tests.Editor
             };
             var fails = new List<string>();
             void Expect<T>(TestDelegate action) where T : Exception =>
-                fails.Add(typeof(T).Name + ":" + Assert.Throws<T>(action).Message.Split('\n')[0].Split(new[] { " (Parameter" }, StringSplitOptions.None)[0]);
+                fails.Add(typeof(T).Name + ":" + Assert.Throws<T>(action).Message.Replace("\r", string.Empty).Split('\n')[0]
+                    .Split(new[] { " (Parameter" }, StringSplitOptions.None)[0].Trim());
             Expect<ArgumentException>(() => new RemoteReleaseState("Unknown_Title", RemotePlatform.Android, RemoteChannel.FamilyTest));
             Expect<ArgumentException>(() => new ConfigClientState(game, ConfigEnvironment.Prod, 1, 0, 0, null));
             Expect<ArgumentException>(() => PackManifest("Unknown_Title", 1, "v1", PackBytes("v1")));
