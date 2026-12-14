@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using Match3.Engine.Runtime.Economy;
 using Match3.Engine.Runtime.LiveOps;
 
@@ -22,7 +23,12 @@ namespace Match3.Engine.Runtime.Identity
     //   - collections merge only when one side's history contains the other's (otherwise the per-item counts of the two
     //     sides cannot be combined without knowing each earn's item);
     //   - grants merge only through RewardLedger.Merge (exactly-once by ledger key); any key with differing payloads on
-    //     the two sides (amount, reference or time) is a conflict.
+    //     the two sides (amount, reference or expiry) is GrantConflict, and the same key live on both sides with a
+    //     different GrantedUtc is GrantTimeConflict (ComebackCatchUpService derives catch-up windows from GrantedUtc, so
+    //     no grant time is chosen silently);
+    //   - premium/purchase reconciliation is on hold (owner-reserved, monetization-adjacent): any ledger holding an
+    //     `iap` or `ad_ssv` key or any PremiumGems amount (live, settled or opening) is PremiumReconciliationOnHold;
+    //   - a merged document larger than CanonicalJson.MaxUtf8Bytes (which TryParse would reject) is MergedStateTooLarge.
     // Join rules when merged: per-level maximum stars, union of unlocked levels, processed attempts and grant keys, the
     // dominating collection, revision/saved time = maximum, base = the later sync point. The join is idempotent and
     // commutative, and associative whenever every intermediate merge is decidable.
@@ -50,6 +56,9 @@ namespace Match3.Engine.Runtime.Identity
         public const string LedgerOwnerMismatch = "LedgerOwnerMismatch";
         public const string GrantConflict = "GrantConflict";
         public const string LedgerBalanceMismatch = "LedgerBalanceMismatch";
+        public const string GrantTimeConflict = "GrantTimeConflict";
+        public const string PremiumReconciliationOnHold = "PremiumReconciliationOnHold";
+        public const string MergedStateTooLarge = "MergedStateTooLarge";
     }
 
     /// <summary>One canonical, strictly parsed save document of a player's progress for one title.</summary>
@@ -208,22 +217,32 @@ namespace Match3.Engine.Runtime.Identity
     {
         /// <summary>True only when the field-level merge was provably safe and produced <see cref="Result"/>.</summary>
         public bool Merged { get; }
-        /// <summary>ManualRequired whenever <see cref="Merged"/> is false; never LocalWins/RemoteWins.</summary>
-        public MergeStrategy Strategy => MergeStrategy.ManualRequired;
+        /// <summary>
+        /// ManualRequired whenever <see cref="Merged"/> is false; null when <see cref="Merged"/> is true (a field-level
+        /// merge is neither LocalWins nor RemoteWins, and the shared MergeStrategy enum is deliberately not extended).
+        /// </summary>
+        public MergeStrategy? Strategy => Merged ? (MergeStrategy?)null : MergeStrategy.ManualRequired;
         public string Reason { get; }
+        /// <summary>
+        /// The merged state. Its Revision is max(local, remote) and SavedUtc is the later save time, i.e. values that
+        /// already exist on one side: the gate does not commit anything. The caller MUST commit the merged state as a new
+        /// revision (for example max(local, remote) + 1, saved at trusted server time) so that it is never confused with
+        /// either input; the base fields are the later of the two sync points.
+        /// </summary>
         public ProgressSaveState Result { get; }
         public string ResultCanonical { get; }
 
-        private ProgressMergeResult(bool merged, string reason, ProgressSaveState result)
+        private ProgressMergeResult(bool merged, string reason, ProgressSaveState result, string canonical)
         {
             Merged = merged;
             Reason = reason;
             Result = result;
-            ResultCanonical = result?.ToCanonical();
+            ResultCanonical = canonical;
         }
 
-        internal static ProgressMergeResult Manual(string reason) => new ProgressMergeResult(false, reason, null);
-        internal static ProgressMergeResult Success(ProgressSaveState state) => new ProgressMergeResult(true, null, state);
+        internal static ProgressMergeResult Manual(string reason) => new ProgressMergeResult(false, reason, null, null);
+        internal static ProgressMergeResult Success(ProgressSaveState state, string canonical) =>
+            new ProgressMergeResult(true, null, state, canonical);
     }
 
     public static class ProgressMergeGate
@@ -292,9 +311,12 @@ namespace Match3.Engine.Runtime.Identity
                 if (!string.Equals(l.GameId, gameId, StringComparison.Ordinal) ||
                     !string.Equals(l.PlayerId, a.PlayerId, StringComparison.Ordinal))
                     return ProgressMergeResult.Manual(ProgressMergeReasons.LedgerOwnerMismatch);
+            if (HoldsPremiumOrAdGrant(la.Ledger) || HoldsPremiumOrAdGrant(lb.Ledger))
+                return ProgressMergeResult.Manual(ProgressMergeReasons.PremiumReconciliationOnHold);
             var ledger = RewardLedger.Merge(la.Ledger, lb.Ledger);
             if (!ledger.Succeeded) return ProgressMergeResult.Manual(ledger.Reason);
             if (ledger.ConflictedKeys.Count > 0) return ProgressMergeResult.Manual(ProgressMergeReasons.GrantConflict);
+            if (GrantTimesDiffer(la.Ledger, lb.Ledger)) return ProgressMergeResult.Manual(ProgressMergeReasons.GrantTimeConflict);
             // Exactly-once cross-check: the merged balances must equal the balances rebuilt from the merged grant keys.
             var mergedSnapshot = ledger.Ledger.ToSnapshot();
             var rebuilt = RewardLedger.FromSnapshot(mergedSnapshot);
@@ -302,9 +324,43 @@ namespace Match3.Engine.Runtime.Identity
                 return ProgressMergeResult.Manual(ProgressMergeReasons.LedgerBalanceMismatch);
 
             var later = a.BaseRevision >= b.BaseRevision ? a : b;
-            return ProgressMergeResult.Success(new ProgressSaveState(gameId, a.PlayerId, Math.Max(a.Revision, b.Revision),
+            var merged = new ProgressSaveState(gameId, a.PlayerId, Math.Max(a.Revision, b.Revision),
                 later.BaseRevision, a.SavedUtc >= b.SavedUtc ? a.SavedUtc : b.SavedUtc, later.BaseSavedUtc, unlocks,
-                collection, mergedSnapshot));
+                collection, mergedSnapshot);
+            var canonical = merged.ToCanonical();
+            // The union can outgrow the document limit that TryParse enforces; never hand back an unloadable save.
+            if (canonical.Length > CanonicalJson.MaxUtf8Bytes || Encoding.UTF8.GetByteCount(canonical) > CanonicalJson.MaxUtf8Bytes)
+                return ProgressMergeResult.Manual(ProgressMergeReasons.MergedStateTooLarge);
+            return ProgressMergeResult.Success(merged, canonical);
+        }
+
+        /// <summary>Every granted key (live and settled) of a ledger, with its source.</summary>
+        private static IEnumerable<(string Source, string Key)> Keys(RewardLedger l) =>
+            RewardSources.All.SelectMany(source => l.InstanceIds(source)
+                .Select(instance => (source, RewardLedgerKey.Derive(l.GameId, l.PlayerId, source, instance))));
+
+        /// <summary>Premium/purchase reconciliation is on hold: any iap or ad_ssv key, or any PremiumGems amount.</summary>
+        private static bool HoldsPremiumOrAdGrant(RewardLedger l)
+        {
+            if (l.Balance(CurrencyType.PremiumGems) != 0) return true;
+            foreach (var (source, key) in Keys(l))
+            {
+                if (string.Equals(source, RewardSources.Purchase, StringComparison.Ordinal) ||
+                    string.Equals(source, RewardSources.AdServerSideVerified, StringComparison.Ordinal))
+                    return true;
+                var amounts = l.TryGetRecord(key, out var r) ? r.Amounts : l.TryGetTombstone(key, out var t) ? t.Amounts : null;
+                if (amounts != null && amounts.ContainsKey(RewardLedger.PaidAssetId)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>The same key live on both sides with different GrantedUtc (payload identity excludes grant time).</summary>
+        private static bool GrantTimesDiffer(RewardLedger a, RewardLedger b)
+        {
+            foreach (var (_, key) in Keys(a))
+                if (a.TryGetRecord(key, out var ra) && b.TryGetRecord(key, out var rb) && ra.GrantedUtc != rb.GrantedUtc)
+                    return true;
+            return false;
         }
 
         private static string CheckClock(ProgressSaveState a, ProgressSaveState b, TrustedUtcAnchor anchor)

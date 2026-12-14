@@ -9,7 +9,7 @@ exactly once for every real game profile and every case carries exactly one well
 expected 40-hex source SHA and the pinned engine API, a clean working tree (tree=clean, why=none, gen= only the
 allowed Unity-generated file) and compile-settings (defs=) and source (src=) hashes equal to the hashes recomputed from
 the expected commit in --repo, with each case's digest identical across the four merge-eligible profiles (Wonder_Pop
-stays ManualRequired by design and is pinned separately inside the fixture). Skipped, Inconclusive, missing,
+stays ManualRequired by design; its digest per case must equal WONDER_POP_DIGESTS). Skipped, Inconclusive, missing,
 duplicated, unexpected or failed cases are all failures. The tree, defs= and src= rules are imported from
 AssertM24CoreRegressionTests.py.
 
@@ -40,9 +40,22 @@ PER_PROFILE = (
     "M17_012_03_UndecidableConflictsStayManualRequired",
     "M17_012_04_GrantsAreCountedExactlyOnceAcrossDevices",
     "M17_012_05_CollectionsMergeOnlyWhenOneHistoryContainsTheOther",
+    "M17_012_06_PremiumPurchaseAndAdGrantsStayManualRequired",
 )
 NAME = re.compile(r"^" + re.escape(FIXTURE) + r'\.(M17_012_\d\d_\w+)(?:\("([^"]*)"\))?$')
 MANUAL_ONLY_PROFILE = "Wonder_Pop"
+# Wonder_Pop stays ManualRequired (WonderPopMergeProhibited) in every case, so its digests differ from the four
+# merge-eligible profiles; they are pinned here as well as inside the fixture.
+WONDER_POP_DIGESTS = {
+    "M17_012_01_DivergentProgressMergesFieldByField": "ac1f78024fd5cbf30dad8c04891efa3c2bc46c347f98ece6a45ce48413a1ee04",
+    "M17_012_02_MergeIsIdempotentCommutativeAndAssociativeOnSeededStates":
+        "d53ff0b763ddaefbfd094f7e159d4650723b5feb8e6cf45cfc0eb9f104e4f36c",
+    "M17_012_03_UndecidableConflictsStayManualRequired": "c01ff0d89d2f2887b6f75ceaf96748eb1d9104624334b5da9ffdda27d2debf4e",
+    "M17_012_04_GrantsAreCountedExactlyOnceAcrossDevices": "158b7161df1ea07d59436ff26d5cecc6173ed746fe4142b80ea904398a937744",
+    "M17_012_05_CollectionsMergeOnlyWhenOneHistoryContainsTheOther":
+        "e3c009b1bb3582bc9bbfc95ab70a35db4872013dd3e86de4e29c048bf50f3ad3",
+    "M17_012_06_PremiumPurchaseAndAdGrantsStayManualRequired": "c9e11febeb2f4a309b56b6e3cc26bae5b15eb14273f472fae1131c29ad4ddf9e",
+}
 RECEIPT = re.compile(
     r"M17R1\|case=(?P<case>[\w]+)\|profile=(?P<profile>[\w]+)\|engineApi=(?P<api>\d+\.\d+\.\d+)"
     r"\|sha=(?P<sha>[0-9a-f]{40}|UNKNOWN)\|tree=(?P<tree>clean|dirty|UNKNOWN)"
@@ -153,6 +166,9 @@ def main():
         gens.add(gen)
         if key[1] != MANUAL_ONLY_PROFILE:
             digests.setdefault(key[0], set()).add(r.group("digest"))
+        elif r.group("digest") != WONDER_POP_DIGESTS.get(key[0]):
+            errors.append("Wonder_Pop digest %s for %s is not the pinned %s"
+                          % (r.group("digest"), key[0], WONDER_POP_DIGESTS.get(key[0])))
 
     for case_name in PER_PROFILE:
         if len(digests.get(case_name, ())) > 1:

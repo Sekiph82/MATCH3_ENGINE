@@ -37,13 +37,15 @@ namespace Match3.Engine.Tests.Editor
             public static readonly string[] FieldMerge =
                 { "d392b7f90c25b06496559566e462287391b739bf453cc7b188fc0a131777ccf5", "ac1f78024fd5cbf30dad8c04891efa3c2bc46c347f98ece6a45ce48413a1ee04" };
             public static readonly string[] Properties =
-                { "0a9166a216e61be198cc7ad009290d0a6afa69c6733e96536f485e0af85fa4d5", "786509e9e223879a61982cdd1fd680e0be0916b8b60e782484c4d9ff515611a6" };
+                { "60566a3e7cf7e0258d31a5abedc190de8b53fcd22cfa6de31cb114b7a8506d74", "d53ff0b763ddaefbfd094f7e159d4650723b5feb8e6cf45cfc0eb9f104e4f36c" };
             public static readonly string[] FailClosed =
-                { "2f42c9e496a4eba4cc03f83ac5da86616fd6b7122bbf8e7759b28622e40ad27a", "2342124bb81386bfff1298b8f77da4a40f9048d8f6644f0aaea47762aa22e433" };
+                { "4400b1c65e2eeb15f4a4866ef519f49926e4516d398848ec8fcc9ec71ad9f81f", "c01ff0d89d2f2887b6f75ceaf96748eb1d9104624334b5da9ffdda27d2debf4e" };
             public static readonly string[] NoDoubleAward =
-                { "40b7920b9a622a821745c8d991c574f675ba9081ec97e338be8b47983023bfa4", "158b7161df1ea07d59436ff26d5cecc6173ed746fe4142b80ea904398a937744" };
+                { "4f7138c5e96e7ff6f755cf00b9f5469c24374dab56b0a8dcd9286137384f2c01", "158b7161df1ea07d59436ff26d5cecc6173ed746fe4142b80ea904398a937744" };
             public static readonly string[] Collections =
                 { "a4db82c703c943e1c246de5d761f202a99d08b96d21d7e95ce5852b1b795d6c4", "e3c009b1bb3582bc9bbfc95ab70a35db4872013dd3e86de4e29c048bf50f3ad3" };
+            public static readonly string[] PremiumOnHold =
+                { "774f827719a2bc08d787c1f7aafa955b93f62aeda91ebd64ddadf67775dd8f64", "c9e11febeb2f4a309b56b6e3cc26bae5b15eb14273f472fae1131c29ad4ddf9e" };
         }
 
         private static readonly DateTime T0 = new DateTime(2026, 12, 14, 8, 0, 0, DateTimeKind.Utc);
@@ -105,6 +107,8 @@ namespace Match3.Engine.Tests.Editor
             {
                 Assert.AreEqual("UserConfirmationRequired", oldGate.Reason, "CanAutoResolve behaviour is unchanged");
                 Assert.IsTrue(result.Merged, result.Reason);
+                Assert.IsNull(result.Strategy, "a merged result does not report ManualRequired");
+                Assert.IsNull(result.Reason);
                 var m = result.Result;
                 CollectionAssert.AreEquivalent(new[] { "L1", "L2", "L3", "L4" }, m.Unlocks.UnlockedLevelIds.ToArray(),
                     "union of unlocks; L5 stays locked (needs 3 prerequisite stars)");
@@ -144,7 +148,7 @@ namespace Match3.Engine.Tests.Editor
             var rng = new Random(1217);
             var states = Enumerable.Range(0, 24).Select(i => RandomState(game, graph, catalog, rng, i)).ToList();
 
-            int idempotent = 0, pairsMerged = 0, pairsManual = 0, triplesAssociative = 0, triplesUndecided = 0;
+            int idempotent = 0, pairsMerged = 0, pairsManual = 0, triplesAssociative = 0, triplesUndecided = 0, mixedBaseMerged = 0;
             var manualReasons = new SortedSet<string>(StringComparer.Ordinal);
             foreach (var s in states)
             {
@@ -166,14 +170,21 @@ namespace Match3.Engine.Tests.Editor
                 Assert.AreEqual(ab.Merged, ba.Merged, "commutative decision " + i + "," + j);
                 Assert.AreEqual(ab.Reason, ba.Reason, "commutative reason " + i + "," + j);
                 Assert.AreEqual(ab.ResultCanonical, ba.ResultCanonical, "merge(a, b) == merge(b, a) " + i + "," + j);
-                if (ab.Merged) pairsMerged++;
+                if (ab.Merged)
+                {
+                    pairsMerged++;
+                    var later = states[i].BaseRevision >= states[j].BaseRevision ? states[i] : states[j];
+                    Assert.AreEqual(later.BaseRevision, ab.Result.BaseRevision, "base = the later sync point");
+                    Assert.AreEqual(later.BaseSavedUtc, ab.Result.BaseSavedUtc);
+                    if (states[i].BaseRevision != states[j].BaseRevision) mixedBaseMerged++;
+                }
                 else
                 {
                     pairsManual++;
                     manualReasons.Add(ab.Reason);
                 }
             }
-            for (var t = 0; t < 60; t++)
+            for (var t = 0; t < 150; t++)
             {
                 var a = states[rng.Next(states.Count)];
                 var b = states[rng.Next(states.Count)];
@@ -201,9 +212,14 @@ namespace Match3.Engine.Tests.Editor
                 Assert.GreaterOrEqual(pairsMerged, 100, "the property test must exercise many successful merges");
                 Assert.GreaterOrEqual(pairsManual, 10, "and some undecidable pairs");
                 Assert.GreaterOrEqual(triplesAssociative, 20, "and many fully decided triples");
+                Assert.GreaterOrEqual(mixedBaseMerged, 10, "and merged pairs from different sync points");
+                CollectionAssert.IsSubsetOf(new[] { R.CollectionDivergent, R.GrantConflict }, manualReasons.ToArray(),
+                    "the seeded states include divergent collections and conflicting grants: " + string.Join(",", manualReasons) +
+                    " merged=" + pairsMerged + " manual=" + pairsManual);
             }
             Log(log, "counts", new[] { "states=" + states.Count, "idempotent=" + idempotent, "pairsMerged=" + pairsMerged,
-                "pairsManual=" + pairsManual, "associative=" + triplesAssociative, "undecided=" + triplesUndecided });
+                "pairsManual=" + pairsManual, "associative=" + triplesAssociative, "undecided=" + triplesUndecided,
+                "mixedBaseMerged=" + mixedBaseMerged });
             Log(log, "manualReasons", manualReasons);
             Finish("M17_012_02_MergeIsIdempotentCommutativeAndAssociativeOnSeededStates", game, log, Pick(Golden.Properties, game));
         }
@@ -294,6 +310,21 @@ namespace Match3.Engine.Tests.Editor
             Expect("unknown-collection-item", R.UnknownCollectionEntry,
                 () => With(a, Recollect(b, new CollectionSnapshot(game, new[] { new KeyValuePair<string, int>("I99", 1) }, new[] { "e9" }))));
             Expect("catalog-of-other-title", R.CatalogGameMismatch, () => Raw(ac, bc, a.Revision, b.Revision, cat: Catalog(other)));
+            Expect("catch-up-grant-time-differs", R.GrantTimeConflict, () => With(CatchUp(a, game, T0.AddMinutes(5)),
+                CatchUp(b, game, T0.AddMinutes(65))));
+            Expect("merged-state-too-large", R.MergedStateTooLarge, () => With(ManyAttempts(a, "lo"), ManyAttempts(b, "hi")));
+
+            if (game != WonderPop)
+            {
+                var big = ManyAttempts(a, "lo");
+                Assert.Less(Encoding.UTF8.GetByteCount(big.ToCanonical()), CanonicalJson.MaxUtf8Bytes, "each input is loadable");
+                var withBig = With(big, b);
+                Assert.IsTrue(withBig.Merged, withBig.Reason);
+                Assert.IsTrue(ProgressSaveState.TryParse(withBig.ResultCanonical, out _, out var bigWhy), bigWhy);
+                var sameCatchUp = With(CatchUp(a, game, T0.AddMinutes(5)), CatchUp(b, game, T0.AddMinutes(5)));
+                Assert.IsTrue(sameCatchUp.Merged, sameCatchUp.Reason);
+                outcomes.Add("controls=large-one-side-merged,same-catch-up-time-merged");
+            }
 
             // MergeConflictGate guards keep their reasons.
             var unknown = ProgressMergeGate.TryAutoMerge("Unknown_Title", ConflictRecord.Create("Unknown_Title", 1, 2), ac, bc,
@@ -337,8 +368,8 @@ namespace Match3.Engine.Tests.Editor
             Assert.AreEqual(20, direct.Ledger.Balance(CurrencyType.Coins), "RewardLedger.Merge counts a shared key once");
             Assert.AreEqual(4, direct.Ledger.Balance(CurrencyType.Boosters));
 
-            // The same first clear granted on each device at a different time (same amounts/reference): one grant, the
-            // earliest grant time kept (RewardLedger payload identity excludes the grant time).
+            // The same first clear granted on each device at a different time (same amounts/reference). RewardLedger payload
+            // identity excludes the grant time, but ComebackCatchUpService reads GrantedUtc, so no time is picked: ManualRequired.
             var earlyLedger = NewLedger(game);
             Grant(earlyLedger, game, RewardSources.FirstClear, "L3", 40, T0.AddMinutes(10));
             var lateLedger = NewLedger(game);
@@ -375,12 +406,9 @@ namespace Match3.Engine.Tests.Editor
                 var again = Merge(game, both.Result, r, graph, catalog);
                 Assert.IsTrue(again.Merged, again.Reason);
                 Assert.AreEqual(20, Coins(again.Result), "re-merging the same device copy adds nothing");
-                Assert.IsTrue(sameGrantTwoTimes.Merged, sameGrantTwoTimes.Reason);
-                var twoTimes = RewardLedger.FromSnapshot(sameGrantTwoTimes.Result.RewardLedgerSnapshot).Ledger;
-                Assert.AreEqual(40, twoTimes.Balance(CurrencyType.Coins), "the same grant from two devices counted once");
-                var key = RewardLedgerKey.Derive(game, Player, RewardSources.FirstClear, "L3");
-                Assert.IsTrue(twoTimes.TryGetRecord(key, out var kept));
-                Assert.AreEqual(T0.AddMinutes(10), kept.GrantedUtc, "earliest grant time kept");
+                Assert.IsFalse(sameGrantTwoTimes.Merged, "differing GrantedUtc under one key is not decided silently");
+                Assert.AreEqual(R.GrantTimeConflict, sameGrantTwoTimes.Reason);
+                Assert.AreEqual(MergeStrategy.ManualRequired, sameGrantTwoTimes.Strategy);
                 Assert.IsTrue(liveVsSettled.Merged, liveVsSettled.Reason);
                 var lvs = RewardLedger.FromSnapshot(liveVsSettled.Result.RewardLedgerSnapshot).Ledger;
                 Assert.AreEqual(15, lvs.Balance(CurrencyType.Coins), "live + settled copy of one key counted once");
@@ -390,8 +418,7 @@ namespace Match3.Engine.Tests.Editor
                 Assert.AreEqual(70, Coins(distinct.Result), "independent grants both count");
                 outcomes.Add("shared=coins" + Coins(both.Result) + ",boosters" + Boosters(both.Result));
                 outcomes.Add("remerge=coins" + Coins(again.Result));
-                outcomes.Add("sameGrantTwoTimes=coins" + twoTimes.Balance(CurrencyType.Coins) + ",keptMinute" +
-                             (kept.GrantedUtc - T0).TotalMinutes);
+                outcomes.Add("sameGrantTwoTimes=" + sameGrantTwoTimes.Reason);
                 outcomes.Add("liveVsSettled=coins" + lvs.Balance(CurrencyType.Coins) + ",settled" + lvs.SettledCount);
                 outcomes.Add("distinct=coins" + Coins(distinct.Result));
             }
@@ -434,6 +461,80 @@ namespace Match3.Engine.Tests.Editor
             Finish("M17_012_05_CollectionsMergeOnlyWhenOneHistoryContainsTheOther", game, log, Pick(Golden.Collections, game));
         }
 
+        // ---------------- 06: premium/purchase/ad grants are never auto-merged ----------------
+
+        [TestCaseSource(nameof(Profiles))]
+        public void M17_012_06_PremiumPurchaseAndAdGrantsStayManualRequired(string game)
+        {
+            var log = new StringBuilder();
+            var graph = Graph(game);
+            var catalog = Catalog(game);
+            var (a, b) = ValidPair(game, graph, catalog);
+            var outcomes = new List<string>();
+            if (game == WonderPop)
+            {
+                // The family-safe profile cannot hold any of these grants (non-relaxable ledger rule); merge stays prohibited.
+                var l = NewLedger(game);
+                foreach (var (name, source, asset, expected) in new[]
+                         {
+                             ("iap", RewardSources.Purchase, "Coins", RewardLedgerReasons.PaidGrantNotAllowed),
+                             ("gems", RewardSources.Chest, "PremiumGems", RewardLedgerReasons.PaidGrantNotAllowed),
+                             ("ad-ssv", RewardSources.AdServerSideVerified, "Boosters", RewardLedgerReasons.AdRewardNotAllowed)
+                         })
+                {
+                    var res = l.TryGrant(new RewardLedgerRequest(game, Player, source, name + "-1",
+                        new Dictionary<string, long> { [asset] = 5 }, T0), TrustedUtcAnchor.Server(T0));
+                    Assert.AreEqual(RewardLedgerOutcome.Rejected, res.Outcome, name);
+                    Assert.AreEqual(expected, res.Reason, name);
+                    outcomes.Add(name + "=" + res.Reason);
+                }
+                var r = Merge(game, a, b, graph, catalog);
+                Assert.AreEqual("WonderPopMergeProhibited", r.Reason);
+                outcomes.Add("merge=" + r.Reason);
+            }
+            else
+            {
+                var control = Merge(game, a, b, graph, catalog);
+                Assert.IsTrue(control.Merged, control.Reason);
+                outcomes.Add("control=merged");
+                var settledGems = AddGrant(b, game, RewardSources.Daily, "day-gems", "PremiumGems", 5, T0.AddDays(-20), T0.AddDays(-19));
+                var settledLedger = RewardLedger.FromSnapshot(settledGems.RewardLedgerSnapshot).Ledger;
+                Assert.AreEqual(1, settledLedger.Prune(TrustedUtcAnchor.Server(T0.AddDays(200))));
+                settledGems = Reledger(settledGems, settledLedger);
+                var gemOpening = new Dictionary<string, long> { ["PremiumGems"] = 10 };
+                var openingA = NewLedger(game, gemOpening);
+                Grant(openingA, game, RewardSources.FirstClear, "L1", 20, T0);
+                var openingB = Copy(openingA);
+                foreach (var (name, left, right) in new[]
+                         {
+                             ("iap-remote", a, AddGrant(b, game, RewardSources.Purchase, "txn-1", "Coins", 100, T0.AddMinutes(40))),
+                             ("iap-local", AddGrant(a, game, RewardSources.Purchase, "txn-1", "Coins", 100, T0.AddMinutes(40)), b),
+                             ("iap-same-transaction-both", AddGrant(a, game, RewardSources.Purchase, "txn-1", "Coins", 100, T0.AddMinutes(40)),
+                                 AddGrant(b, game, RewardSources.Purchase, "txn-1", "Coins", 100, T0.AddMinutes(40))),
+                             ("iap-restore-other-transaction", AddGrant(a, game, RewardSources.Purchase, "txn-1", "Coins", 100, T0.AddMinutes(40)),
+                                 AddGrant(b, game, RewardSources.Purchase, "txn-restore-2", "Coins", 100, T0.AddMinutes(50))),
+                             ("ad-ssv-remote", a, AddGrant(b, game, RewardSources.AdServerSideVerified, "ad-1", "Boosters", 1, T0.AddMinutes(41))),
+                             ("ad-ssv-local", AddGrant(a, game, RewardSources.AdServerSideVerified, "ad-1", "Boosters", 1, T0.AddMinutes(41)), b),
+                             ("gems-live", a, AddGrant(b, game, RewardSources.Chest, "gem-chest", "PremiumGems", 5, T0.AddMinutes(42))),
+                             ("gems-settled", a, settledGems),
+                             ("gems-opening", Reledger(a, openingA), Reledger(b, openingB))
+                         })
+                {
+                    foreach (var (l, r) in new[] { (left, right), (right, left) })
+                    {
+                        var res = Merge(game, l, r, graph, catalog);
+                        Assert.IsFalse(res.Merged, name + " must not merge");
+                        Assert.AreEqual(MergeStrategy.ManualRequired, res.Strategy, name);
+                        Assert.IsNull(res.Result, name);
+                        Assert.AreEqual(R.PremiumReconciliationOnHold, res.Reason, name);
+                    }
+                    outcomes.Add(name + "=" + R.PremiumReconciliationOnHold);
+                }
+            }
+            Log(log, "premium", outcomes);
+            Finish("M17_012_06_PremiumPurchaseAndAdGrantsStayManualRequired", game, log, Pick(Golden.PremiumOnHold, game));
+        }
+
         // ---------------- helpers ----------------
 
         private static ProgressionGraph Graph(string game) => new ProgressionGraph(
@@ -471,7 +572,18 @@ namespace Match3.Engine.Tests.Editor
         private static CollectionSnapshot Earn(CollectionCatalog catalog, CollectionSnapshot s, string earnId, string item) =>
             CollectionPlanner.Earn(catalog, s, earnId, item).Result;
 
-        private static RewardLedger NewLedger(string game) => new RewardLedger(game, Player);
+        private static RewardLedger NewLedger(string game, IReadOnlyDictionary<string, long> opening = null) =>
+            new RewardLedger(game, Player, opening);
+
+        private static ProgressSaveState AddGrant(ProgressSaveState s, string game, string source, string instance, string asset,
+            long amount, DateTime at, DateTime? expires = null)
+        {
+            var l = RewardLedger.FromSnapshot(s.RewardLedgerSnapshot).Ledger;
+            var res = l.TryGrant(new RewardLedgerRequest(game, Player, source, instance,
+                new Dictionary<string, long> { [asset] = amount }, at, expires), TrustedUtcAnchor.Server(at));
+            Assert.AreEqual(RewardLedgerOutcome.Applied, res.Outcome, res.Reason);
+            return Reledger(s, l);
+        }
 
         private static RewardLedger Copy(RewardLedger l) => RewardLedger.FromSnapshot(l.ToSnapshot()).Ledger;
 
@@ -521,13 +633,21 @@ namespace Match3.Engine.Tests.Editor
             var collection = new CollectionSnapshot(game);
             foreach (var (earn, item) in history.Take(rng.Next(0, history.Length + 1)))
                 collection = Earn(catalog, collection, earn, item);
-            // Grants come from a fixed pool (one payload per key), so overlapping keys never conflict.
+            // Grants come from a fixed pool (one payload and grant time per key), except that the L3 first clear pays 41
+            // instead of 40 in about one state in six: those keys conflict (GrantConflict) with the normal payload.
             var ledger = NewLedger(game);
             var pool = new[] { ("L1", 20L), ("L2", 50L), ("L3", 40L), ("L4", 30L), ("L5", 60L) };
             foreach (var (level, coins) in pool)
                 if (rng.Next(2) == 0)
-                    Grant(ledger, game, RewardSources.FirstClear, level, coins, T0.AddMinutes(coins));
-            return State(game, 3 + wins + rng.Next(1, 3), 3, T0.AddMinutes(rng.Next(1, 120)), T0, unlocks, collection, ledger);
+                    Grant(ledger, game, RewardSources.FirstClear, level, level == "L3" && rng.Next(3) == 0 ? 41 : coins,
+                        T0.AddMinutes(coins));
+            // Two consistent sync points (revision 3 at T0, or revision 4 ten minutes later), so the later-base rule and
+            // mixed-base pairs are exercised.
+            var laterBase = rng.Next(3) == 0;
+            var baseRevision = laterBase ? 4 : 3;
+            var baseSaved = laterBase ? T0.AddMinutes(10) : T0;
+            return State(game, baseRevision + wins + rng.Next(1, 3), baseRevision, baseSaved.AddMinutes(rng.Next(1, 120)),
+                baseSaved, unlocks, collection, ledger);
         }
 
         private static ProgressSaveState Rebuild(ProgressSaveState s, string game = null, string player = null, int? revision = null,
@@ -560,6 +680,21 @@ namespace Match3.Engine.Tests.Editor
             Grant(l, game, RewardSources.FirstClear, "L2", amount, at, reference: reference);
             return Reledger(s, l);
         }
+
+        /// <summary>Adds one live catch_up grant (same key, amounts and expiry on both devices) granted at the given time.</summary>
+        private static ProgressSaveState CatchUp(ProgressSaveState s, string game, DateTime grantedAt)
+        {
+            var l = RewardLedger.FromSnapshot(s.RewardLedgerSnapshot).Ledger;
+            var res = l.TryGrant(new RewardLedgerRequest(game, Player, RewardSources.CatchUp, "comeback-w1",
+                new Dictionary<string, long> { ["Coins"] = 25 }, grantedAt, T0.AddDays(3)), TrustedUtcAnchor.Server(grantedAt));
+            Assert.AreEqual(RewardLedgerOutcome.Applied, res.Outcome, res.Reason);
+            return Reledger(s, l);
+        }
+
+        /// <summary>Adds 9000 distinct processed attempt ids (about 150 KiB): one side loads, the union does not.</summary>
+        private static ProgressSaveState ManyAttempts(ProgressSaveState s, string tag) =>
+            Reunlock(s, new UnlockSnapshot(s.Unlocks.HighestStars, s.Unlocks.UnlockedLevelIds,
+                s.Unlocks.ProcessedAttemptIds.Concat(Enumerable.Range(0, 9000).Select(i => "bulk-" + tag + "-" + i.ToString("D6")))));
 
         private static string Key(CollectionSnapshot c) =>
             string.Join(",", c.ProcessedEarnIds) + "|" + string.Join(",", c.Counts.OrderBy(x => x.Key, StringComparer.Ordinal)
