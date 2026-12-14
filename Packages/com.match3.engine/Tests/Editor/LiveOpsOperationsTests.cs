@@ -11,24 +11,44 @@ namespace Match3.Engine.Tests.Editor
     // ENG-M20-009 operations and approvals: ES256 sign/verify, Dev -> Staging -> Prod promotion, two-stage economy
     // approvals, signed rollback, hash-chained release log and the fail-closed client verifier.
     // Keys are generated at runtime per test run; only public keys are pinned (in memory). No key material is committed.
+    // A TestKey is a key family: one key pair per environment ("<id>-dev", "<id>-staging", "<id>-prod"), because each
+    // pinned key verifies only records of its own environment.
     public sealed class LiveOpsOperationsTests
     {
         private const string Game = "Coral_Rescue";
         private static readonly DateTime T0 = new DateTime(2026, 11, 12, 9, 0, 0, DateTimeKind.Utc);
 
+        private static readonly ConfigEnvironment[] Environments = { ConfigEnvironment.Dev, ConfigEnvironment.Staging, ConfigEnvironment.Prod };
+
+        private static string EnvName(ConfigEnvironment e) => e.ToString().ToLowerInvariant();
+
         private sealed class TestKey
         {
             public readonly string Id;
-            public readonly byte[] Private;
-            public readonly byte[] Public;
+            private readonly Dictionary<ConfigEnvironment, byte[]> _private = new Dictionary<ConfigEnvironment, byte[]>();
+            private readonly Dictionary<ConfigEnvironment, byte[]> _public = new Dictionary<ConfigEnvironment, byte[]>();
 
             public TestKey(string id)
             {
                 Id = id;
-                EcdsaP256.GenerateKey(out Private, out Public);
+                foreach (var e in Environments)
+                {
+                    EcdsaP256.GenerateKey(out var priv, out var pub);
+                    _private[e] = priv;
+                    _public[e] = pub;
+                }
             }
 
-            public byte[] Sign(byte[] payload) => EcdsaP256.Sign(Private, payload);
+            public string KeyId(ConfigEnvironment e) => Id + "-" + EnvName(e);
+            public byte[] PublicOf(ConfigEnvironment e) => _public[e];
+            /// <summary>The Prod key pair (used by the primitive-level tests).</summary>
+            public byte[] Private => _private[ConfigEnvironment.Prod];
+            public byte[] Public => _public[ConfigEnvironment.Prod];
+            public byte[] Sign(byte[] payload) => Sign(ConfigEnvironment.Prod, payload);
+            public byte[] Sign(ConfigEnvironment e, byte[] payload) => EcdsaP256.Sign(_private[e], payload);
+            public IEnumerable<ConfigTrustedKey> Pins() => Environments.Select(e => new ConfigTrustedKey(KeyId(e), e, _public[e]));
+            public IEnumerable<ConfigReleaseSigner> Signers() =>
+                Environments.Select(e => new ConfigReleaseSigner(e, KeyId(e), payload => Sign(e, payload)));
         }
 
         private static readonly TestKey K1 = new TestKey("ops-2026a");
@@ -38,13 +58,15 @@ namespace Match3.Engine.Tests.Editor
 
         private static ConfigTrustedKeys Keys(params TestKey[] keys) => Keys(keys, null);
 
+        /// <summary>Pins every environment key of each family; a revoked family id revokes all of its environment keys.</summary>
         private static ConfigTrustedKeys Keys(IEnumerable<TestKey> keys, IEnumerable<string> revoked) =>
-            new ConfigTrustedKeys(keys.Select(k => new KeyValuePair<string, byte[]>(k.Id, k.Public)), revoked);
+            new ConfigTrustedKeys(keys.SelectMany(k => k.Pins()),
+                revoked?.SelectMany(r => Environments.Select(e => r + "-" + EnvName(e))));
 
         private static ConfigReleasePipeline Pipeline(TestKey key = null, string game = Game)
         {
             key = key ?? K1;
-            return new ConfigReleasePipeline(game, key.Id, key.Sign);
+            return new ConfigReleasePipeline(game, key.Signers());
         }
 
         internal static string Bundle(long version, string coins = "100", string difficulty = "normal", string game = Game,
@@ -87,10 +109,10 @@ namespace Match3.Engine.Tests.Editor
             long? claimedVersion = null)
         {
             var version = claimedVersion ?? bundle.Version;
-            var unsigned = new ConfigReleaseRecord(key.Id, kind, bundle.GameId, env, sequence, version, bundle.Sha256, from,
+            var unsigned = new ConfigReleaseRecord(key.KeyId(env), kind, bundle.GameId, env, sequence, version, bundle.Sha256, from,
                 author, approvers, economy, issued, null, alg);
-            return new ConfigReleaseRecord(key.Id, kind, bundle.GameId, env, sequence, version, bundle.Sha256, from, author,
-                approvers, economy, issued, key.Sign(unsigned.SigningPayload()), alg).ToCanonical();
+            return new ConfigReleaseRecord(key.KeyId(env), kind, bundle.GameId, env, sequence, version, bundle.Sha256, from, author,
+                approvers, economy, issued, key.Sign(env, unsigned.SigningPayload()), alg).ToCanonical();
         }
 
         private static ConfigBundle Parsed(string text)
@@ -327,7 +349,7 @@ namespace Match3.Engine.Tests.Editor
                 Assert.AreEqual(R.BadSignature, ConfigBundleVerifier.TryAccept(op.BundleText,
                     op.SignatureBlock.Replace(edit.Item1, edit.Item2), Keys(K1), s, At(1)).Reason, edit.Item1);
             Assert.AreEqual(R.BadSignature, ConfigBundleVerifier.TryAccept(op.BundleText,
-                op.SignatureBlock.Replace("\"keyId\":\"ops-2026a\"", "\"keyId\":\"ops-2026b\""), Keys(K1, K2), s, At(1)).Reason);
+                op.SignatureBlock.Replace("\"keyId\":\"ops-2026a-prod\"", "\"keyId\":\"ops-2026b-prod\""), Keys(K1, K2), s, At(1)).Reason);
             Assert.AreEqual(R.MalformedSignatureBlock, ConfigBundleVerifier.TryAccept(op.BundleText, "", Keys(K1), s, At(1)).Reason);
             Assert.AreEqual(R.MalformedSignatureBlock, ConfigBundleVerifier.TryAccept(op.BundleText, null, Keys(K1), s, At(1)).Reason);
             Assert.AreEqual(R.MalformedSignatureBlock, ConfigBundleVerifier.TryAccept(op.BundleText,
@@ -373,8 +395,8 @@ namespace Match3.Engine.Tests.Editor
             Assert.AreEqual(R.RevokedKey, Accept(old, s, afterRevoke).Reason);
             Assert.IsTrue(Accept(fresh, s, afterRevoke).Accepted);
             Assert.Throws<ArgumentException>(() => Keys(K1, K1), "duplicate key id");
-            Assert.Throws<ArgumentException>(() => new ConfigTrustedKeys(new[] { new KeyValuePair<string, byte[]>("k", new byte[65]) }));
-            Assert.Throws<ArgumentException>(() => new ConfigTrustedKeys(new[] { new KeyValuePair<string, byte[]>("bad id", K1.Public) }));
+            Assert.Throws<ArgumentException>(() => new ConfigTrustedKey("k", ConfigEnvironment.Prod, new byte[65]));
+            Assert.Throws<ArgumentException>(() => new ConfigTrustedKey("bad id", ConfigEnvironment.Prod, K1.Public));
         }
 
         [Test]
@@ -481,6 +503,157 @@ namespace Match3.Engine.Tests.Editor
             Assert.IsFalse(ConfigClientState.TryParse(null, out _));
             Assert.IsTrue(ConfigClientState.TryParse(Prod().ToCanonical(), out var fresh));
             Assert.IsNull(fresh.BundleSha256);
+        }
+
+        // ---------- per-environment key pinning ----------
+
+        [Test]
+        public void EnvironmentPinning_DevAndStagingKeysNeverValidateProdRecords()
+        {
+            var s = Prod();
+            var b1 = Parsed(Bundle(1));
+            // A dev or staging key that signs a record labeled "prod" (insider, leaked lower-environment key, or bug).
+            foreach (var lower in new[] { ConfigEnvironment.Dev, ConfigEnvironment.Staging })
+            {
+                var unsigned = new ConfigReleaseRecord(K1.KeyId(lower), "release", Game, ConfigEnvironment.Prod, 1, 1, b1.Sha256, 0,
+                    "author-1", TwoApprovers, true, T0, null);
+                var forged = new ConfigReleaseRecord(K1.KeyId(lower), "release", Game, ConfigEnvironment.Prod, 1, 1, b1.Sha256, 0,
+                    "author-1", TwoApprovers, true, T0, K1.Sign(lower, unsigned.SigningPayload())).ToCanonical();
+                var r = ConfigBundleVerifier.TryAccept(b1.CanonicalText, forged, Keys(K1), s, At(1));
+                Assert.AreEqual(R.KeyEnvironmentMismatch, r.Reason, lower.ToString());
+                Assert.AreSame(s, r.State);
+                // Relabeling the key id to the prod key's id does not help: the prod public key rejects the signature.
+                Assert.AreEqual(R.BadSignature, ConfigBundleVerifier.TryAccept(b1.CanonicalText,
+                    forged.Replace(K1.KeyId(lower), K1.KeyId(ConfigEnvironment.Prod)), Keys(K1), s, At(1)).Reason, lower.ToString());
+            }
+
+            // Genuine lower-environment releases verify against their own key and are then refused by environment.
+            var p = Pipeline();
+            var dev = p.Promote(Bundle(1), ConfigEnvironment.Dev, "author-1", null, At(1));
+            var staging = p.Promote(Bundle(1), ConfigEnvironment.Staging, "author-1", null, At(1));
+            var prod = p.Promote(Bundle(1), ConfigEnvironment.Prod, "author-1", TwoApprovers, At(1));
+            Assert.AreEqual(K1.KeyId(ConfigEnvironment.Dev), dev.Record.KeyId);
+            Assert.AreEqual(K1.KeyId(ConfigEnvironment.Staging), staging.Record.KeyId);
+            Assert.AreEqual(K1.KeyId(ConfigEnvironment.Prod), prod.Record.KeyId);
+            Assert.IsTrue(Accept(dev, new ConfigClientState(Game, ConfigEnvironment.Dev)).Accepted);
+            Assert.IsTrue(Accept(staging, new ConfigClientState(Game, ConfigEnvironment.Staging)).Accepted);
+            Assert.AreEqual(R.WrongEnvironment, Accept(staging, s).Reason);
+            Assert.AreEqual(R.WrongEnvironment, Accept(dev, s).Reason);
+            Assert.IsTrue(Accept(prod, s).Accepted);
+
+            // A prod client that pins only dev/staging keys accepts nothing: the prod key id is simply unknown to it.
+            var lowerOnly = new ConfigTrustedKeys(K1.Pins().Where(k => k.Environment != ConfigEnvironment.Prod));
+            Assert.AreEqual(R.UnknownKey, Accept(prod, s, lowerOnly).Reason);
+            // ...and a staging client that pins the prod key under the staging label is refused at construction.
+            Assert.Throws<ArgumentException>(() => new ConfigTrustedKeys(new[]
+            {
+                new ConfigTrustedKey("stg", ConfigEnvironment.Staging, K1.PublicOf(ConfigEnvironment.Prod)),
+                new ConfigTrustedKey("prd", ConfigEnvironment.Prod, K1.PublicOf(ConfigEnvironment.Prod))
+            }), "one public key pinned for two environments");
+            Assert.Throws<ArgumentOutOfRangeException>(() => new ConfigTrustedKey("x", (ConfigEnvironment)7, K1.Public));
+            Assert.Throws<ArgumentException>(() => new ConfigTrustedKeys(new ConfigTrustedKey[] { null }));
+        }
+
+        [Test]
+        public void Pipeline_SignsEachEnvironmentWithItsOwnKey_AndFailsClosedWithoutOne()
+        {
+            var prodOnly = new ConfigReleasePipeline(Game, K1.Signers().Where(x => x.Environment == ConfigEnvironment.Prod));
+            Assert.AreEqual(R.NoSignerForEnvironment, prodOnly.Promote(Bundle(1), ConfigEnvironment.Dev, "author-1", null, At(1)).Reason);
+            Assert.AreEqual(0, prodOnly.Log.Entries.Count);
+            Assert.Throws<ArgumentException>(() => new ConfigReleasePipeline(Game, new[]
+            {
+                new ConfigReleaseSigner(ConfigEnvironment.Staging, "same-id", K1.Sign),
+                new ConfigReleaseSigner(ConfigEnvironment.Prod, "same-id", K1.Sign)
+            }), "key ids must differ between environments");
+            Assert.Throws<ArgumentException>(() => new ConfigReleasePipeline(Game, K1.Signers().Concat(K2.Signers())),
+                "one signer per environment");
+            Assert.Throws<ArgumentNullException>(() => new ConfigReleasePipeline(Game, null));
+            Assert.Throws<ArgumentException>(() => new ConfigReleaseSigner(ConfigEnvironment.Prod, "bad id", K1.Sign));
+        }
+
+        // ---------- fail closed on unexpected exceptions ----------
+
+        [Test]
+        public void ParseAndVerifyEntryPoints_RejectOnAnyUnexpectedException()
+        {
+            var op = ToProd(Pipeline(), Bundle(1), 1, TwoApprovers);
+            var s = Prod();
+            var state = Accept(op, s).State.ToCanonical();
+            var logged = Pipeline();
+            ToProd(logged, Bundle(1), 1, TwoApprovers);
+            var log = logged.Log.Export();
+            Assert.IsTrue(Accept(op, s).Accepted, "baseline");
+
+            var exceptions = new Exception[]
+            {
+                new InvalidOperationException("boom"), new OverflowException(), new IndexOutOfRangeException(),
+                new KeyNotFoundException(), new NotSupportedException(), new DivideByZeroException(), new ArgumentNullException("x")
+            };
+            void With(string point, Exception ex, Action body)
+            {
+                LiveOpsFaultInjection.Hook = at => { if (at == point) throw ex; };
+                try { body(); }
+                finally { LiveOpsFaultInjection.Hook = null; }
+            }
+
+            foreach (var ex in exceptions)
+            {
+                var name = ex.GetType().Name;
+                With("ConfigBundle.TryParse", ex, () =>
+                {
+                    Assert.IsFalse(ConfigBundle.TryParse(op.BundleText, out var b, out var why), name);
+                    Assert.IsNull(b);
+                    Assert.AreEqual(R.MalformedBundle, why, name);
+                    Assert.AreEqual(R.MalformedBundle, Accept(op, s).Reason, name + " through TryAccept");
+                });
+                With("ConfigReleaseRecord.TryParse", ex, () =>
+                {
+                    Assert.IsFalse(ConfigReleaseRecord.TryParse(op.SignatureBlock, out var r, out var why), name);
+                    Assert.IsNull(r);
+                    Assert.AreEqual(R.MalformedSignatureBlock, why, name);
+                });
+                With("EcdsaP256.Verify", ex, () => Assert.AreEqual(R.BadSignature, Accept(op, s).Reason, name));
+                With("ConfigBundleVerifier.TryAccept", ex, () =>
+                {
+                    var r = Accept(op, s);
+                    Assert.IsFalse(r.Accepted, name);
+                    Assert.AreEqual(R.VerificationFault, r.Reason, name);
+                    Assert.AreSame(s, r.State, "last-known-good state is kept");
+                });
+                With("ConfigClientState.TryParse", ex, () => Assert.IsFalse(ConfigClientState.TryParse(state, out var st) || st != null, name));
+                With("ConfigReleaseLog.TryImport", ex, () =>
+                {
+                    Assert.IsFalse(ConfigReleaseLog.TryImport(log, out var l, out var why), name);
+                    Assert.IsNull(l);
+                    Assert.AreEqual(R.MalformedLog, why, name);
+                });
+            }
+            Assert.IsTrue(Accept(op, s).Accepted, "hook cleared");
+        }
+
+        // ---------- record identity ----------
+
+        [Test]
+        public void ContentSha256_IsTheRecordIdentity_MalleatedSignatureChangesOnlySha256()
+        {
+            var op = ToProd(Pipeline(), Bundle(1), 1, TwoApprovers);
+            var n = System.Numerics.BigInteger.Parse("0ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+                System.Globalization.NumberStyles.HexNumber);
+            var sig = Convert.FromBase64String((string)((Dictionary<string, object>)CanonicalJson.Parse(op.SignatureBlock))["signature"]);
+            var sValue = new System.Numerics.BigInteger(sig.Skip(32).Reverse().Concat(new byte[] { 0 }).ToArray());
+            var flipped = sig.Take(32).Concat(EcdsaP256InteropTests.Be32(n - sValue)).ToArray();
+            var malleated = op.SignatureBlock.Replace(Convert.ToBase64String(sig), Convert.ToBase64String(flipped));
+            Assert.AreNotEqual(op.SignatureBlock, malleated);
+
+            Assert.IsTrue(ConfigReleaseRecord.TryParse(malleated, out var other, out var why), why);
+            Assert.AreEqual(op.Record.ContentSha256, other.ContentSha256, "same signed content, same identity");
+            Assert.AreNotEqual(op.Record.Sha256, other.Sha256, "Sha256 covers the signature bytes and is therefore malleable");
+            var s = Prod();
+            var first = Accept(op, s);
+            Assert.IsTrue(first.Accepted);
+            Assert.IsTrue(ConfigBundleVerifier.TryAccept(op.BundleText, malleated, Keys(K1), s, At(1)).Accepted, "high-S accepted");
+            Assert.AreEqual(R.StaleSequence, ConfigBundleVerifier.TryAccept(op.BundleText, malleated, Keys(K1), first.State, At(1)).Reason,
+                "the malleated twin is still a replay: the sequence, not the signature bytes, blocks it");
         }
     }
 }
