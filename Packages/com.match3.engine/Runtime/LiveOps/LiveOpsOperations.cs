@@ -24,7 +24,12 @@ namespace Match3.Engine.Runtime.LiveOps
     //     "bundleVersion", "bundleSha256", "rollbackFromVersion" (0 for a release), "author", "approvers": [...],
     //     "economyChange": bool, "issuedTicks" (server UTC ticks), "signature": base64(r||s) }
     //   ES256 = ECDSA P-256 + SHA-256 (EcdsaP256, WebCrypto-compatible), verified against a pinned key set
-    //   (key id -> SEC1 public key) with rotation (several active ids) and revocation (revoked ids always reject).
+    //   (key id -> environment + SEC1 public key) with rotation (several active ids) and revocation (revoked ids always
+    //   reject). Every pinned key belongs to exactly one environment and only verifies records of that environment
+    //   (KeyEnvironmentMismatch otherwise): a dev or staging key can never validate a prod record.
+    //   Identity: the record's content digest (ContentSha256 = SHA-256 of the signed bytes) identifies a release.
+    //   Sha256/RecordSha256 also hash the signature, and ES256 signatures are malleable ((r, s) and (r, n - s) both
+    //   verify; high-S is accepted for interoperability), so they must not be used as a replay or dedup key.
     //
     // Promotion: Dev -> Staging -> Prod. A bundle reaches Staging/Prod only if the same digest is live in the previous
     // environment. Prod needs approvals: author != approvers, approvers distinct; one approver, or two when the change
@@ -36,10 +41,15 @@ namespace Match3.Engine.Runtime.LiveOps
     // (rollbackFromVersion), so an old rollback record cannot be replayed later.
     //
     // Client (ConfigBundleVerifier.TryAccept): fail closed in this order -- trusted server anchor, record syntax,
-    // algorithm, key (unknown/revoked), signature, game, environment, issue time (<= anchor + MaxClockSkew), bundle
+    // algorithm, key (unknown/revoked/other environment), signature, game, environment, issue time (<= anchor + MaxClockSkew), bundle
     // syntax/policy, digest, version binding, sequence (replay), version monotonicity (a lower version only through a
     // rollback record from exactly the current version), approvals (Prod). Accepted state = (sequence, bundle version,
     // highest bundle version ever accepted, digest); persist it with ToCanonical (it is the rollback-attack memory).
+    // Every parse/verify entry point catches every exception and rejects (VerificationFault / Malformed*): no input
+    // can make the client throw instead of keeping its last-known-good config.
+    // Open policy item (owner/backend decision, deliberately NOT implemented here): there is no maximum record age, so
+    // a validly signed but old release that the client has not yet seen can still be delivered late (freeze attack);
+    // replay of anything already accepted is blocked by the sequence. See ENG-M20-009-liveops-config-signing.md.
     //
     // Release log: append-only, hash-chained (entryHash = SHA-256 over the canonical entry incl. prevHash; genesis
     // prevHash = 64 zeros), server-anchored non-decreasing UTC ticks. Import re-verifies the chain; truncation is only
@@ -47,7 +57,8 @@ namespace Match3.Engine.Runtime.LiveOps
     //
     // NOT here (owner/backend scope): production key custody and the real signing service, approver authentication,
     // a persistent backend promotion service, Cloudflare deployment, dashboards. Production public keys plug in as
-    // ConfigTrustedKeys entries pinned per game build; private keys never enter this repository.
+    // ConfigTrustedKeys entries pinned per game build and environment; private keys never enter this repository.
+    // EcdsaP256.Sign is test/offline tooling only (random nonce, not RFC 6979, not constant-time).
     // ponytail: in-memory pipeline/log model, single writer; the backend service persists and serializes it.
 
     public enum ConfigEnvironment { Dev = 0, Staging = 1, Prod = 2 }
@@ -62,6 +73,9 @@ namespace Match3.Engine.Runtime.LiveOps
         public const string UnsupportedAlgorithm = "UnsupportedAlgorithm";
         public const string UnknownKey = "UnknownKey";
         public const string RevokedKey = "RevokedKey";
+        public const string KeyEnvironmentMismatch = "KeyEnvironmentMismatch";
+        public const string NoSignerForEnvironment = "NoSignerForEnvironment";
+        public const string VerificationFault = "VerificationFault";
         public const string BadSignature = "BadSignature";
         public const string WrongGame = "WrongGame";
         public const string WrongEnvironment = "WrongEnvironment";
@@ -122,6 +136,15 @@ namespace Match3.Engine.Runtime.LiveOps
         }
     }
 
+    /// <summary>Test seam for the fail-closed guarantee: EditMode tests make a named entry point throw an unexpected
+    /// exception type. Thread-static and null by default (no effect outside the test that sets it).</summary>
+    internal static class LiveOpsFaultInjection
+    {
+        [ThreadStatic] internal static Action<string> Hook;
+
+        internal static void At(string point) => Hook?.Invoke(point);
+    }
+
     public sealed class ConfigBundle
     {
         public const string Format = "m3-config-bundle/1";
@@ -157,16 +180,27 @@ namespace Match3.Engine.Runtime.LiveOps
             _doc.TryGetValue("remoteConfig", out var s) && ((Dictionary<string, object>)s).TryGetValue(key.ToString(), out var v)
                 ? (string)v : null;
 
+        /// <summary>Never throws: any exception while parsing or validating rejects as MalformedBundle.</summary>
         public static bool TryParse(string text, out ConfigBundle bundle, out string reason)
         {
             bundle = null;
-            Dictionary<string, object> doc;
-            try { doc = CanonicalJson.Parse(text) as Dictionary<string, object>; }
-            catch (FormatException) { doc = null; }
-            reason = doc == null ? ConfigReleaseReasons.MalformedBundle : Validate(doc);
-            if (reason != null) return false;
-            bundle = new ConfigBundle(doc);
-            return true;
+            try
+            {
+                LiveOpsFaultInjection.At("ConfigBundle.TryParse");
+                Dictionary<string, object> doc;
+                try { doc = CanonicalJson.Parse(text) as Dictionary<string, object>; }
+                catch (FormatException) { doc = null; }
+                reason = doc == null ? ConfigReleaseReasons.MalformedBundle : Validate(doc);
+                if (reason != null) return false;
+                bundle = new ConfigBundle(doc);
+                return true;
+            }
+            catch (Exception)
+            {
+                bundle = null;
+                reason = ConfigReleaseReasons.MalformedBundle;
+                return false;
+            }
         }
 
         private static string Validate(Dictionary<string, object> doc)
@@ -311,7 +345,12 @@ namespace Match3.Engine.Runtime.LiveOps
         /// <summary>The exact bytes covered by the signature: UTF-8 canonical JSON of every field except "signature".</summary>
         public byte[] SigningPayload() => Encoding.UTF8.GetBytes(CanonicalJson.Serialize(Body()));
 
+        /// <summary>SHA-256 of the full canonical record INCLUDING the signature. Not an identity: ES256 signatures are
+        /// malleable (high-S accepted), so the same release has more than one valid Sha256. Use ContentSha256.</summary>
         public string Sha256 => CanonicalJson.Sha256Hex(Json());
+
+        /// <summary>Release identity: SHA-256 of the signed content (SigningPayload), independent of the signature bytes.</summary>
+        public string ContentSha256 => CanonicalJson.Sha256Hex(Body());
 
         public string ToCanonical() => CanonicalJson.Serialize(Json());
 
@@ -346,6 +385,7 @@ namespace Match3.Engine.Runtime.LiveOps
             record = null;
             try
             {
+                LiveOpsFaultInjection.At("ConfigReleaseRecord.TryParse");
                 if (!(CanonicalJson.Parse(text) is Dictionary<string, object> d) || d.Count != Fields.Length ||
                     Fields.Any(f => !d.ContainsKey(f)))
                 {
@@ -381,28 +421,52 @@ namespace Match3.Engine.Runtime.LiveOps
                 reason = null;
                 return true;
             }
-            catch (Exception e) when (e is FormatException || e is InvalidCastException || e is NullReferenceException ||
-                                      e is ArgumentException)
+            catch (Exception)
             {
+                record = null;
                 reason = ConfigReleaseReasons.MalformedSignatureBlock;
                 return false;
             }
         }
     }
 
-    /// <summary>Pinned verification keys of one game build: key id -> SEC1 P-256 public key, plus revoked ids.</summary>
+    /// <summary>One pinned verification key: opaque id, the single environment it may verify, SEC1 P-256 public key.</summary>
+    public sealed class ConfigTrustedKey
+    {
+        public string KeyId { get; }
+        public ConfigEnvironment Environment { get; }
+        internal byte[] PublicKey { get; }
+
+        public ConfigTrustedKey(string keyId, ConfigEnvironment environment, byte[] publicKey)
+        {
+            if (!ConfigIds.IsValid(keyId)) throw new ArgumentException("Invalid key id.", nameof(keyId));
+            if (ConfigIds.Name(environment) == null) throw new ArgumentOutOfRangeException(nameof(environment));
+            if (!EcdsaP256.IsValidPublicKey(publicKey)) throw new ArgumentException("Key must be a P-256 point.", nameof(publicKey));
+            KeyId = keyId;
+            Environment = environment;
+            PublicKey = (byte[])publicKey.Clone();
+        }
+    }
+
+    /// <summary>Pinned verification keys of one game build: key id -> (environment, SEC1 P-256 public key), plus revoked
+    /// ids. A key verifies only records of its own environment; one public key may not be pinned for two environments.</summary>
     public sealed class ConfigTrustedKeys
     {
-        private readonly Dictionary<string, byte[]> _keys = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        private readonly Dictionary<string, ConfigTrustedKey> _keys = new Dictionary<string, ConfigTrustedKey>(StringComparer.Ordinal);
         private readonly HashSet<string> _revoked = new HashSet<string>(StringComparer.Ordinal);
 
-        public ConfigTrustedKeys(IEnumerable<KeyValuePair<string, byte[]>> activeKeys, IEnumerable<string> revokedKeyIds = null)
+        public ConfigTrustedKeys(IEnumerable<ConfigTrustedKey> activeKeys, IEnumerable<string> revokedKeyIds = null)
         {
-            foreach (var kv in activeKeys ?? throw new ArgumentNullException(nameof(activeKeys)))
+            var points = new Dictionary<string, ConfigEnvironment>(StringComparer.Ordinal);
+            foreach (var key in activeKeys ?? throw new ArgumentNullException(nameof(activeKeys)))
             {
-                if (!ConfigIds.IsValid(kv.Key) || !EcdsaP256.IsValidPublicKey(kv.Value) || _keys.ContainsKey(kv.Key))
-                    throw new ArgumentException("Key ids must be valid and unique; keys must be P-256 points.", nameof(activeKeys));
-                _keys.Add(kv.Key, (byte[])kv.Value.Clone());
+                if (key == null || _keys.ContainsKey(key.KeyId))
+                    throw new ArgumentException("Key ids must be unique and non-null.", nameof(activeKeys));
+                var point = Convert.ToBase64String(key.PublicKey);
+                if (points.TryGetValue(point, out var env) && env != key.Environment)
+                    throw new ArgumentException("One public key cannot be pinned for two environments.", nameof(activeKeys));
+                points[point] = key.Environment;
+                _keys.Add(key.KeyId, key);
             }
             foreach (var id in revokedKeyIds ?? Enumerable.Empty<string>())
             {
@@ -413,11 +477,13 @@ namespace Match3.Engine.Runtime.LiveOps
 
         public int ActiveCount => _keys.Keys.Count(k => !_revoked.Contains(k));
 
-        internal string Lookup(string keyId, out byte[] publicKey)
+        internal string Lookup(string keyId, ConfigEnvironment recordEnvironment, out byte[] publicKey)
         {
             publicKey = null;
             if (_revoked.Contains(keyId)) return ConfigReleaseReasons.RevokedKey;
-            if (!_keys.TryGetValue(keyId, out publicKey)) return ConfigReleaseReasons.UnknownKey;
+            if (!_keys.TryGetValue(keyId, out var key)) return ConfigReleaseReasons.UnknownKey;
+            if (key.Environment != recordEnvironment) return ConfigReleaseReasons.KeyEnvironmentMismatch;
+            publicKey = key.PublicKey;
             return null;
         }
     }
@@ -464,6 +530,7 @@ namespace Match3.Engine.Runtime.LiveOps
             state = null;
             try
             {
+                LiveOpsFaultInjection.At("ConfigClientState.TryParse");
                 var d = (Dictionary<string, object>)CanonicalJson.Parse(text);
                 if (d.Count != 6 || !ConfigIds.TryParseEnvironment((string)d["environment"], out var env)) return false;
                 var s = new ConfigClientState((string)d["gameId"], env, (long)d["sequence"], (long)d["bundleVersion"],
@@ -472,9 +539,9 @@ namespace Match3.Engine.Runtime.LiveOps
                 state = s;
                 return true;
             }
-            catch (Exception e) when (e is FormatException || e is ArgumentException || e is InvalidCastException ||
-                                      e is KeyNotFoundException || e is NullReferenceException)
+            catch (Exception)
             {
+                state = null;
                 return false;
             }
         }
@@ -508,8 +575,24 @@ namespace Match3.Engine.Runtime.LiveOps
         /// <param name="currentVersion">The persisted client state (game, environment, sequence, versions, digest).</param>
         /// <param name="currentBundleText">Optional last-known-good bundle; when it matches the state digest an
         /// undeclared economy change in a Prod release is rejected (defense in depth over the pipeline rule).</param>
+        /// <remarks>Never throws: an unexpected exception anywhere in verification rejects with VerificationFault and
+        /// leaves the current (last-known-good) state unchanged.</remarks>
         public static ConfigAcceptResult TryAccept(string bundleText, string signatureBlock, ConfigTrustedKeys trustedKeys,
             ConfigClientState currentVersion, TrustedUtcAnchor anchor, string currentBundleText = null)
+        {
+            try
+            {
+                LiveOpsFaultInjection.At("ConfigBundleVerifier.TryAccept");
+                return Verify(bundleText, signatureBlock, trustedKeys, currentVersion, anchor, currentBundleText);
+            }
+            catch (Exception)
+            {
+                return new ConfigAcceptResult(false, ConfigReleaseReasons.VerificationFault, currentVersion);
+            }
+        }
+
+        private static ConfigAcceptResult Verify(string bundleText, string signatureBlock, ConfigTrustedKeys trustedKeys,
+            ConfigClientState currentVersion, TrustedUtcAnchor anchor, string currentBundleText)
         {
             var state = currentVersion;
             ConfigAcceptResult Reject(string why) => new ConfigAcceptResult(false, why, state);
@@ -519,7 +602,7 @@ namespace Match3.Engine.Runtime.LiveOps
             if (!anchor.IsServerAnchored || anchor.UtcNow.Kind != DateTimeKind.Utc)
                 return Reject(ConfigReleaseReasons.TrustedTimeAnchorRequired);
             if (!ConfigReleaseRecord.TryParse(signatureBlock, out var record, out var why)) return Reject(why);
-            why = trustedKeys.Lookup(record.KeyId, out var publicKey);
+            why = trustedKeys.Lookup(record.KeyId, record.Environment, out var publicKey);
             if (why != null) return Reject(why);
             if (!EcdsaP256.Verify(publicKey, record.SigningPayload(), record.Signature)) return Reject(ConfigReleaseReasons.BadSignature);
 
@@ -668,6 +751,7 @@ namespace Match3.Engine.Runtime.LiveOps
             var result = new ConfigReleaseLog();
             try
             {
+                LiveOpsFaultInjection.At("ConfigReleaseLog.TryImport");
                 foreach (var line in string.IsNullOrEmpty(text) ? new string[0] : text.Split('\n'))
                 {
                     var e = ConfigReleaseLogEntry.Parse(line);
@@ -681,8 +765,7 @@ namespace Match3.Engine.Runtime.LiveOps
                     result._entries.Add(e);
                 }
             }
-            catch (Exception e) when (e is FormatException || e is InvalidCastException || e is KeyNotFoundException ||
-                                      e is NullReferenceException || e is ArgumentException)
+            catch (Exception)
             {
                 reason = ConfigReleaseReasons.MalformedLog;
                 return false;
@@ -716,12 +799,30 @@ namespace Match3.Engine.Runtime.LiveOps
         }
     }
 
+    /// <summary>Backend signer of one environment: the key id the clients pin for that environment and a function that
+    /// returns an ES256 r||s signature over the given bytes with that key (key custody stays in the backend).</summary>
+    public sealed class ConfigReleaseSigner
+    {
+        public ConfigEnvironment Environment { get; }
+        public string KeyId { get; }
+        internal Func<byte[], byte[]> Sign { get; }
+
+        public ConfigReleaseSigner(ConfigEnvironment environment, string keyId, Func<byte[], byte[]> sign)
+        {
+            if (ConfigIds.Name(environment) == null) throw new ArgumentOutOfRangeException(nameof(environment));
+            if (!ConfigIds.IsValid(keyId)) throw new ArgumentException("Invalid key id.", nameof(keyId));
+            Environment = environment;
+            KeyId = keyId;
+            Sign = sign ?? throw new ArgumentNullException(nameof(sign));
+        }
+    }
+
     /// <summary>Server-side promotion model: Dev -> Staging -> Prod, approvals, signing, release log, rollback.
-    /// The signer is injected (backend key custody); this class never sees a private key.</summary>
+    /// Each environment has its own signer and key id (per-environment key pinning); this class never sees a private
+    /// key. An environment without a signer cannot be released to (NoSignerForEnvironment).</summary>
     public sealed class ConfigReleasePipeline
     {
-        private readonly string _keyId;
-        private readonly Func<byte[], byte[]> _sign;
+        private readonly Dictionary<ConfigEnvironment, ConfigReleaseSigner> _signers = new Dictionary<ConfigEnvironment, ConfigReleaseSigner>();
         private readonly Dictionary<ConfigEnvironment, List<ConfigBundle>> _released = new Dictionary<ConfigEnvironment, List<ConfigBundle>>();
         private readonly Dictionary<ConfigEnvironment, ConfigBundle> _live = new Dictionary<ConfigEnvironment, ConfigBundle>();
         private readonly Dictionary<ConfigEnvironment, long> _sequence = new Dictionary<ConfigEnvironment, long>();
@@ -729,14 +830,18 @@ namespace Match3.Engine.Runtime.LiveOps
         public string GameId { get; }
         public ConfigReleaseLog Log { get; } = new ConfigReleaseLog();
 
-        /// <param name="sign">Returns an ES256 r||s signature over the given bytes with the key named keyId.</param>
-        public ConfigReleasePipeline(string gameId, string keyId, Func<byte[], byte[]> sign)
+        /// <param name="signers">At most one signer per environment; key ids must differ between environments.</param>
+        public ConfigReleasePipeline(string gameId, IEnumerable<ConfigReleaseSigner> signers)
         {
             if (!GameProfileCatalog.IsKnownId(gameId)) throw new ArgumentException("Unknown game.", nameof(gameId));
-            if (!ConfigIds.IsValid(keyId)) throw new ArgumentException("Invalid key id.", nameof(keyId));
+            foreach (var signer in signers ?? throw new ArgumentNullException(nameof(signers)))
+            {
+                if (signer == null || _signers.ContainsKey(signer.Environment) ||
+                    _signers.Values.Any(x => StringComparer.Ordinal.Equals(x.KeyId, signer.KeyId)))
+                    throw new ArgumentException("One signer per environment, each with its own key id.", nameof(signers));
+                _signers.Add(signer.Environment, signer);
+            }
             GameId = gameId;
-            _keyId = keyId;
-            _sign = sign ?? throw new ArgumentNullException(nameof(sign));
             foreach (ConfigEnvironment e in Enum.GetValues(typeof(ConfigEnvironment)))
             {
                 _released[e] = new List<ConfigBundle>();
@@ -788,12 +893,14 @@ namespace Match3.Engine.Runtime.LiveOps
         private ConfigOperationResult Release(string kind, ConfigEnvironment target, ConfigBundle bundle, long from,
             string author, IReadOnlyList<string> approvers, bool economy, TrustedUtcAnchor anchor)
         {
-            var unsigned = new ConfigReleaseRecord(_keyId, kind, GameId, target, _sequence[target] + 1, bundle.Version,
+            if (!_signers.TryGetValue(target, out var signer))
+                return new ConfigOperationResult(ConfigReleaseReasons.NoSignerForEnvironment);
+            var unsigned = new ConfigReleaseRecord(signer.KeyId, kind, GameId, target, _sequence[target] + 1, bundle.Version,
                 bundle.Sha256, from, author, approvers, economy, anchor.UtcNow, null);
-            var signature = _sign(unsigned.SigningPayload());
+            var signature = signer.Sign(unsigned.SigningPayload());
             if (signature == null || signature.Length != EcdsaP256.SignatureLength)
                 throw new InvalidOperationException("Signer must return a 64-byte ES256 signature.");
-            var record = new ConfigReleaseRecord(_keyId, kind, GameId, target, unsigned.Sequence, bundle.Version, bundle.Sha256,
+            var record = new ConfigReleaseRecord(signer.KeyId, kind, GameId, target, unsigned.Sequence, bundle.Version, bundle.Sha256,
                 from, author, approvers, economy, anchor.UtcNow, signature);
             var why = Log.Append(record, anchor);
             if (why != null) return new ConfigOperationResult(why);

@@ -39,16 +39,24 @@ namespace Match3.Engine.Tests.Editor
         private static readonly WeeklyPersonalRecordPolicy WeeklyPolicy = new WeeklyPersonalRecordPolicy(2, 10, "Coins", 25, 1);
         private static readonly ModeMatcher Matcher = new ModeMatcher("qa-row-col-matcher", Runs);
 
-        // Test-only signing key, generated per run; only its public half is pinned (in memory).
-        private static readonly byte[] SignKey;
-        private static readonly byte[] PinnedKey;
+        // Test-only signing keys, one per environment, generated per run; only public halves are pinned (in memory).
+        private static readonly ConfigEnvironment[] Envs = { ConfigEnvironment.Dev, ConfigEnvironment.Staging, ConfigEnvironment.Prod };
+        private static readonly Dictionary<ConfigEnvironment, byte[]> SignKey = new Dictionary<ConfigEnvironment, byte[]>();
+        private static readonly Dictionary<ConfigEnvironment, byte[]> PinnedKey = new Dictionary<ConfigEnvironment, byte[]>();
         private static readonly byte[] RogueKey;
 
         static LiveOpsQaMatrixTests()
         {
-            EcdsaP256.GenerateKey(out SignKey, out PinnedKey);
+            foreach (var e in Envs)
+            {
+                EcdsaP256.GenerateKey(out var priv, out var pub);
+                SignKey[e] = priv;
+                PinnedKey[e] = pub;
+            }
             EcdsaP256.GenerateKey(out RogueKey, out _);
         }
+
+        private static string QaKeyId(ConfigEnvironment e) => "qa-key-" + e.ToString().ToLowerInvariant();
 
         private static IEnumerable<string> Games() => GameProfileCatalog.Ids;
 
@@ -202,14 +210,13 @@ namespace Match3.Engine.Tests.Editor
         private static TournamentCloseResult Close(TournamentService svc, World w, DateTime at) =>
             svc.Close(Server(at), Flag(w.Game, LiveOpsFeature.TournamentMode), FeatureFlagPolicy.Default, _ => Elig(w.Game), _ => w.Ledger);
 
-        private static ConfigReleasePipeline Pipeline(string game, byte[] key = null, string keyId = "qa-key")
-        {
-            var k = key ?? SignKey;
-            return new ConfigReleasePipeline(game, keyId, payload => EcdsaP256.Sign(k, payload));
-        }
+        /// <summary>Signs each environment with its own pinned key id; a rogue key signs every environment under those ids.</summary>
+        private static ConfigReleasePipeline Pipeline(string game, byte[] rogueKey = null) =>
+            new ConfigReleasePipeline(game, Envs.Select(e =>
+                new ConfigReleaseSigner(e, QaKeyId(e), payload => EcdsaP256.Sign(rogueKey ?? SignKey[e], payload))));
 
         private static ConfigTrustedKeys Pinned() =>
-            new ConfigTrustedKeys(new[] { new KeyValuePair<string, byte[]>("qa-key", PinnedKey) });
+            new ConfigTrustedKeys(Envs.Select(e => new ConfigTrustedKey(QaKeyId(e), e, PinnedKey[e])));
 
         private static ConfigOperationResult ToProd(ConfigReleasePipeline p, string bundle, DateTime at)
         {
