@@ -167,6 +167,8 @@ namespace Match3.Engine.Tests
             var second = await RemoteActivationCoordinator.ApplyAsync(first.State, p2, host, CancellationToken.None);
             Assert.IsTrue(second.Activated);
             Assert.IsNull(second.State.PreviousValid);
+            Assert.AreEqual(p2.Verified.SignedEnvelopeDigest + "|2|\n", ActivePointerText(),
+                "the commit itself persists no known-bad fallback (before any restore runs)");
             var restarted = Host(game).Restore(trust, Engine, Now);
             Assert.AreEqual("fb-2", restarted.Active.Manifest.ReleaseId);
             Assert.IsNull(restarted.PreviousValid, "restart must not rebuild the known-bad fallback");
