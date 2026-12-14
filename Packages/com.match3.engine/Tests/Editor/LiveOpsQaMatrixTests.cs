@@ -123,10 +123,10 @@ namespace Match3.Engine.Tests.Editor
             svc.Submit(Result(svc.GameId, id, score, IsoWeekWindow.WeekId(completion)), Trace(svc.GameId, seed), completion, now,
                 Flag(svc.GameId, LiveOpsFeature.WeeklyPersonalBest), FeatureFlagPolicy.Default);
 
-        private static ComebackCatchUpService CatchUp(World w, CatchUpWindowState state = null) =>
+        private static ComebackCatchUpService CatchUp(World w, CatchUpWindowState state = null, DateTime? lastActive = null) =>
             new ComebackCatchUpService(new GameProfile(w.Game, "placeholder." + w.Game.ToLowerInvariant(), ProfileAgeRule.General,
                     ProfileContentChannel.Development, new[] { new FeatureFlag("catch_up", EngineCompatibility.MinimumCapability) }),
-                w.Ledger, CatchUpPolicy.Standard, false, Server(LastActive), state);
+                w.Ledger, CatchUpPolicy.Standard, false, Server(lastActive ?? LastActive), state);
 
         // Time Attack sprint: one 3-match (30 points) reaches every tier; per run cap 25, per day cap 40.
         private static ModeTemplate Sprint() => ModeTemplate.FromJson(
@@ -265,8 +265,11 @@ namespace Match3.Engine.Tests.Editor
             // Catch-up: last-active must be server-anchored; a "future" last-active or a backwards server clock is a rollback.
             var cu = CatchUp(w);
             Assert.AreEqual(CatchUpReasons.TrustedLastActiveRequired, cu.Evaluate(Server(Now), TrustedUtcAnchor.DeviceClock(LastActive)).Reason);
-            Assert.AreEqual(CatchUpReasons.ClockRollbackDetected, cu.Evaluate(Server(Now), Server(Now + Skew)).Reason);
-            Assert.AreEqual(CatchUpReasons.InsufficientAbsence, cu.Evaluate(Server(Now), Server(Now - Skew)).Reason);
+            // ENG-M20-013: one service instance per session, bound to that session's server last-active; a different
+            // last-active on the same instance is rejected, so each skewed last-active gets its own session instance.
+            Assert.AreEqual(CatchUpReasons.TrustedLastActiveRequired, cu.Evaluate(Server(Now), Server(Now + Skew)).Reason);
+            Assert.AreEqual(CatchUpReasons.ClockRollbackDetected, CatchUp(w, lastActive: Now + Skew).Evaluate(Server(Now), Server(Now + Skew)).Reason);
+            Assert.AreEqual(CatchUpReasons.InsufficientAbsence, CatchUp(w, lastActive: Now - Skew).Evaluate(Server(Now), Server(Now - Skew)).Reason);
             var open = cu.Evaluate(Server(Now), Server(LastActive));
             Assert.AreEqual(CatchUpStatus.Active, open.Status);
             Assert.AreEqual(!FamilySafe(game), open.EmitEligibleSignal, "family-safe titles never get a targeted signal");
