@@ -22,10 +22,11 @@ namespace Match3.Engine.Demo.Tests
     //
     // Each passing case ends with Assert.Pass(receipt). Tools/AssertM24CoreRegressionTests.py reads those receipts from
     // the NUnit XML and fails closed on a missing, skipped, inconclusive, duplicated or failed case, a missing profile,
-    // a profile-dependent digest or a source SHA other than the expected one.
+    // a profile-dependent digest, a source SHA other than the expected one, a dirty tree (only Unity's rewrites of the
+    // named SourceInfo.UnityGeneratedFiles are excused), or compile settings/sources that differ from the expected commit.
     public sealed class CoreMechanicsRegressionMatrixEditModeTests
     {
-        public const string ReceiptSchema = "M24R2";
+        public const string ReceiptSchema = "M24R3";
         private const int N = 7;
 
         // Golden digests (ENG-M24-001; 02/05/07/08 re-pinned by the hardening round because their logs gained new fields).
@@ -629,9 +630,10 @@ namespace Match3.Engine.Demo.Tests
                 AlternativeModesEditModeTests.Start, reversed, AlternativeModesEditModeTests.Sdk(template)));
             // Exactly 12 distinct fail-closed rejections; the digest covers each exception type, normalized message and
             // parameter name, so a rejection that changes kind or reason (not just one that stops throwing) is caught.
+            // Distinctness is checked on (type, message, parameter) itself; the position prefix is only added for the log.
             Assert.AreEqual(12, fails.Count);
-            Assert.AreEqual(12, fails.Distinct().Count());
-            Log(log, "negatives", fails);
+            CollectionAssert.AllItemsAreUnique(fails, "each fail-closed rejection must have its own type/message/parameter");
+            Log(log, "negatives", fails.Select((f, i) => (i + 1) + ":" + f));
 
             Finish("M24_001_08_InvalidInputsFailClosed", profileId, "20261214", log, Golden.FailClosed);
         }
@@ -693,7 +695,7 @@ namespace Match3.Engine.Demo.Tests
             var suffix = message.IndexOf(" (Parameter '", StringComparison.Ordinal);
             if (suffix >= 0) message = message.Substring(0, suffix);
             var param = e is ArgumentException argument ? argument.ParamName ?? string.Empty : string.Empty;
-            fails.Add((fails.Count + 1) + ":" + typeof(T).Name + ":" + message.Trim() + ":" + param);
+            fails.Add(typeof(T).Name + ":" + message.Trim() + ":" + param);
         }
 
         private static NeutralSdkSnapshotValidator Sdk() => new NeutralSdkSnapshotValidator(new BoardTopology(N, N));
@@ -833,7 +835,8 @@ namespace Match3.Engine.Demo.Tests
             var receipt = string.Join("|", ReceiptSchema, "case=" + caseName, "profile=" + profileId,
                 "engineApi=" + EngineCompatibility.Api, "sdk=" + AlternativeModesEditModeTests.SdkPin,
                 "sha=" + SourceInfo.HeadSha(), "tree=" + SourceInfo.Tree.Value.State,
-                "gen=" + SourceInfo.Tree.Value.UnityGenerated, "src=" + SourceInfo.Tree.Value.SourceHash,
+                "gen=" + SourceInfo.Tree.Value.UnityGenerated, "defs=" + SourceInfo.Tree.Value.SettingsHash,
+                "src=" + SourceInfo.Tree.Value.SourceHash,
                 "seeds=" + seeds, "digest=" + digest);
             Assert.Pass(receipt);
         }
@@ -902,19 +905,37 @@ namespace Match3.Engine.Demo.Tests
             public sealed class TreeInfo
             {
                 public string State = "UNKNOWN";
-                public int UnityGenerated;
+                public string UnityGenerated = "UNKNOWN";
+                public string SettingsHash = "UNKNOWN";
                 public string SourceHash = "UNKNOWN";
             }
 
             public static readonly Lazy<TreeInfo> Tree = new Lazy<TreeInfo>(ReadTree);
 
-            // Unity itself re-serializes these on editor start; they are reported (gen=) but are not source edits.
-            private static readonly string[] UnityGeneratedPrefixes = { "Assets/AddressableAssetsData/", "ProjectSettings/" };
+            /// <summary>The only tracked files Unity 6000.6.5f1 rewrites in this project during a batch EditMode run. Each is
+            /// excused (and listed in gen=) only as an unstaged modification; anything else changed is tree=dirty. The
+            /// compile-relevant part of ProjectSettings.asset is not excused: it is hashed into defs= and src=.</summary>
+            public static readonly string[] UnityGeneratedFiles =
+            {
+                "Assets/AddressableAssetsData/AddressableAssetSettings.asset",
+                "Assets/AddressableAssetsData/AssetGroups/M11_Official_Neutral_Native_QA.asset",
+                "Assets/AddressableAssetsData/AssetGroups/Schemas/M11_Official_Neutral_Native_QA_BundledAssetGroupSchema.asset",
+                "Assets/AddressableAssetsData/Windows/addressables_content_state.bin",
+                "ProjectSettings/ProjectAuditorSettings.asset",
+                "ProjectSettings/ProjectSettings.asset",
+            };
 
-            /// <summary>tree=clean only if `git status --porcelain` lists nothing except untracked ServerData/ and Unity's
-            /// own modifications of AddressableAssetsData/ProjectSettings. src= hashes every working-tree .cs/.asmdef under
-            /// the engine package and Match3Demo plus Packages/manifest.json (CRLF normalized), so the assert script can
-            /// recompute it from the expected commit and prove the tested code is that commit's code.</summary>
+            /// <summary>ProjectSettings.asset sections that change how the C# sources compile.</summary>
+            public static readonly string[] CompileSettingsKeys = { "scriptingDefineSymbols", "additionalCompilerArguments" };
+
+            private static readonly string[] CodeExtensions = { ".cs", ".asmdef", ".asmref", ".rsp" };
+
+            /// <summary>tree=clean only if `git status --porcelain` lists nothing except untracked ServerData/ and unstaged
+            /// modifications of the named UnityGeneratedFiles, and no git-ignored code file exists under Assets/ or Packages/.
+            /// src= hashes every working-tree .cs/.asmdef/.asmref/.rsp file under Assets/ and Packages/ (tracked, untracked
+            /// or ignored), Packages/manifest.json and the compile settings sections of ProjectSettings.asset (CRLF
+            /// normalized); defs= hashes just those settings sections. The assert script recomputes both from the expected
+            /// commit, so the tested code and compile settings are proven to be that commit's.</summary>
             private static TreeInfo ReadTree()
             {
                 var info = new TreeInfo();
@@ -922,64 +943,107 @@ namespace Match3.Engine.Demo.Tests
                 {
                     var root = RepositoryRoot();
                     if (root == null) return info;
-                    info.SourceHash = SourceHash(root);
-                    var psi = new System.Diagnostics.ProcessStartInfo("git",
-                        "--no-optional-locks -C \"" + root + "\" status --porcelain=v1 --untracked-files=all")
+                    info.SourceHash = SourceHash(root, out info.SettingsHash);
+                    var status = RunGit(root, "status --porcelain=v1 --untracked-files=all");
+                    var ignored = RunGit(root, "ls-files -z --others --ignored --exclude-standard -- Assets Packages");
+                    if (status == null || ignored == null) return info;
+                    var dirty = false;
+                    var generated = new List<string>();
+                    foreach (var raw in status.Replace("\r", string.Empty).Split('\n'))
                     {
-                        UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true
-                    };
-                    using (var process = System.Diagnostics.Process.Start(psi))
-                    {
-                        var output = process.StandardOutput.ReadToEnd();
-                        process.StandardError.ReadToEnd();
-                        if (!process.WaitForExit(30000) || process.ExitCode != 0) return info;
-                        var dirty = false;
-                        foreach (var raw in output.Replace("\r", string.Empty).Split('\n'))
+                        if (raw.Length == 0) continue;
+                        if (raw.Length < 4) { dirty = true; continue; }
+                        var code = raw.Substring(0, 2);
+                        var path = raw.Substring(3);
+                        if (code == "??" && path.StartsWith("ServerData/", StringComparison.Ordinal)) continue;
+                        if (code == " M" && UnityGeneratedFiles.Contains(path, StringComparer.Ordinal))
                         {
-                            if (raw.Length == 0) continue;
-                            if (raw.Length < 4) { dirty = true; continue; }
-                            var status = raw.Substring(0, 2);
-                            var path = raw.Substring(3).Trim('"');
-                            if (status == "??" && path.StartsWith("ServerData/", StringComparison.Ordinal)) continue;
-                            if (status == " M" && UnityGeneratedPrefixes.Any(x => path.StartsWith(x, StringComparison.Ordinal)))
-                            {
-                                info.UnityGenerated++;
-                                continue;
-                            }
-                            dirty = true;
+                            generated.Add(path);
+                            continue;
                         }
-                        info.State = dirty ? "dirty" : "clean";
+                        dirty = true;
                     }
+                    if (ignored.Split('\0').Any(IsCode)) dirty = true;
+                    generated.Sort(StringComparer.Ordinal);
+                    info.UnityGenerated = generated.Count == 0 ? "none" : string.Join(",", generated);
+                    info.State = dirty ? "dirty" : "clean";
                 }
                 catch (Exception) { info.State = "UNKNOWN"; }
                 return info;
             }
 
-            public static string SourceHash(string root)
+            private static string RunGit(string root, string arguments)
             {
+                var psi = new System.Diagnostics.ProcessStartInfo("git", "--no-optional-locks -C \"" + root + "\" " + arguments)
+                {
+                    UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true
+                };
+                using (var process = System.Diagnostics.Process.Start(psi))
+                {
+                    var stderr = process.StandardError.ReadToEndAsync();
+                    var output = process.StandardOutput.ReadToEnd();
+                    stderr.Wait(30000);
+                    return process.WaitForExit(30000) && process.ExitCode == 0 ? output : null;
+                }
+            }
+
+            private static bool IsCode(string path) =>
+                CodeExtensions.Any(x => path.EndsWith(x, StringComparison.OrdinalIgnoreCase));
+
+            public static string SourceHash(string root, out string settingsHash)
+            {
+                settingsHash = "UNKNOWN";
                 var files = new List<string>();
-                foreach (var dir in new[] { "Packages/com.match3.engine", "Assets/Match3Demo" })
+                foreach (var dir in new[] { "Assets", "Packages" })
                 {
                     var full = Path.Combine(root, dir);
                     if (!Directory.Exists(full)) return "UNKNOWN";
-                    files.AddRange(Directory.GetFiles(full, "*", SearchOption.AllDirectories)
-                        .Where(f => f.EndsWith(".cs", StringComparison.Ordinal) || f.EndsWith(".asmdef", StringComparison.Ordinal))
+                    files.AddRange(Directory.GetFiles(full, "*", SearchOption.AllDirectories).Where(IsCode)
                         .Select(f => f.Substring(root.Length + 1).Replace('\\', '/')));
                 }
                 files.Add("Packages/manifest.json");
+                var entries = new List<KeyValuePair<string, byte[]>>();
+                foreach (var rel in files) entries.Add(new KeyValuePair<string, byte[]>(rel, Lf(File.ReadAllBytes(Path.Combine(root, rel)))));
+                var settings = Encoding.UTF8.GetString(Lf(File.ReadAllBytes(Path.Combine(root, "ProjectSettings", "ProjectSettings.asset"))));
+                var settingsEntries = CompileSettingsKeys.Select(key => new KeyValuePair<string, byte[]>(
+                    "ProjectSettings/ProjectSettings.asset#" + key, Encoding.UTF8.GetBytes(SettingsSection(settings, key)))).ToList();
+                entries.AddRange(settingsEntries);
+                settingsHash = HashEntries(settingsEntries);
+                return HashEntries(entries);
+            }
+
+            /// <summary>The `  key:` line of a Unity YAML asset and every following line indented deeper than it.</summary>
+            public static string SettingsSection(string text, string key)
+            {
+                var lines = text.Split('\n');
+                for (var i = 0; i < lines.Length; i++)
+                {
+                    if (!lines[i].StartsWith("  " + key + ":", StringComparison.Ordinal)) continue;
+                    var section = new StringBuilder(lines[i]);
+                    for (var j = i + 1; j < lines.Length && lines[j].Length - lines[j].TrimStart(' ').Length > 2; j++)
+                        section.Append('\n').Append(lines[j]);
+                    return section.ToString();
+                }
+                return "MISSING:" + key;
+            }
+
+            private static byte[] Lf(byte[] bytes)
+            {
+                var normalized = new List<byte>(bytes.Length);
+                for (var i = 0; i < bytes.Length; i++)
+                    if (!(bytes[i] == (byte)'\r' && i + 1 < bytes.Length && bytes[i + 1] == (byte)'\n'))
+                        normalized.Add(bytes[i]);
+                return normalized.ToArray();
+            }
+
+            private static string HashEntries(IEnumerable<KeyValuePair<string, byte[]>> entries)
+            {
                 var b = new StringBuilder();
                 using (var sha = SHA256.Create())
                 {
-                    foreach (var rel in files.OrderBy(x => x, StringComparer.Ordinal))
-                    {
-                        var bytes = File.ReadAllBytes(Path.Combine(root, rel));
-                        var normalized = new List<byte>(bytes.Length);
-                        for (var i = 0; i < bytes.Length; i++)
-                            if (!(bytes[i] == (byte)'\r' && i + 1 < bytes.Length && bytes[i + 1] == (byte)'\n'))
-                                normalized.Add(bytes[i]);
-                        b.Append(rel).Append('\0')
-                            .Append(string.Concat(sha.ComputeHash(normalized.ToArray()).Select(x => x.ToString("x2")))).Append('\n');
-                    }
+                    foreach (var entry in entries.OrderBy(x => x.Key, StringComparer.Ordinal))
+                        b.Append(entry.Key).Append('\0')
+                            .Append(string.Concat(sha.ComputeHash(entry.Value).Select(x => x.ToString("x2")))).Append('\n');
                     return string.Concat(sha.ComputeHash(Encoding.UTF8.GetBytes(b.ToString())).Select(x => x.ToString("x2")));
                 }
             }

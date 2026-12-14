@@ -5,9 +5,12 @@ usage: AssertM24CoreRegressionTests.py --expected-sha <40-hex sha> --repo <git c
        <nunit-xml> [<nunit-xml> ...]
 
 Exits non-zero unless every named case ran and passed exactly once for every real game profile, every case
-carries a well-formed M24R2 receipt naming exactly the expected 40-hex source SHA, the pinned engine API version and
-the pinned SDK, a clean working tree (tree=clean) and a source hash equal to the hash recomputed from the expected
-commit in --repo, and each mechanic's golden digest is identical across all five profiles. Skipped, Inconclusive, missing,
+carries a well-formed M24R3 receipt naming exactly the expected 40-hex source SHA, the pinned engine API version and
+the pinned SDK, a clean working tree (tree=clean; the only excused edits are Unity's own rewrites of the named
+UNITY_GENERATED_FILES), a compile-settings hash (defs=, the scriptingDefineSymbols and additionalCompilerArguments
+sections of ProjectSettings.asset) and a source hash (src=, every .cs/.asmdef/.asmref/.rsp under Assets/ and Packages/,
+Packages/manifest.json and those settings sections) equal to the hashes recomputed from the expected commit in --repo,
+and each mechanic's golden digest is identical across all five profiles. Skipped, Inconclusive, missing,
 duplicated, unexpected or failed cases are all failures. A PASS here is a builder-run check only; ENG-M24-001
 acceptance still needs a release-candidate rerun and independent QA.
 """
@@ -33,36 +36,72 @@ PER_PROFILE = (
 )
 SDK_PIN = "libra-match3-sdk@771e62908056c2c5fa69937a52ca52ab589f19ea"
 ENGINE_API = "1.0.0"
-SOURCE_DIRS = ("Packages/com.match3.engine", "Assets/Match3Demo")
+SOURCE_DIRS = ("Assets", "Packages")
+CODE_EXTENSIONS = (".cs", ".asmdef", ".asmref", ".rsp")
+SETTINGS_FILE = "ProjectSettings/ProjectSettings.asset"
+COMPILE_SETTINGS_KEYS = ("scriptingDefineSymbols", "additionalCompilerArguments")
+# Must equal SourceInfo.UnityGeneratedFiles in the fixture: the only tracked files Unity rewrites during a batch run.
+UNITY_GENERATED_FILES = frozenset((
+    "Assets/AddressableAssetsData/AddressableAssetSettings.asset",
+    "Assets/AddressableAssetsData/AssetGroups/M11_Official_Neutral_Native_QA.asset",
+    "Assets/AddressableAssetsData/AssetGroups/Schemas/M11_Official_Neutral_Native_QA_BundledAssetGroupSchema.asset",
+    "Assets/AddressableAssetsData/Windows/addressables_content_state.bin",
+    "ProjectSettings/ProjectAuditorSettings.asset",
+    "ProjectSettings/ProjectSettings.asset",
+))
 NAME = re.compile(r"^" + re.escape(FIXTURE) + r'\.(M24_001_\d\d_\w+)(?:\("([^"]*)"\))?$')
 RECEIPT = re.compile(
-    r"M24R2\|case=(?P<case>[\w]+)\|profile=(?P<profile>[\w]+)\|engineApi=(?P<api>\d+\.\d+\.\d+)"
+    r"M24R3\|case=(?P<case>[\w]+)\|profile=(?P<profile>[\w]+)\|engineApi=(?P<api>\d+\.\d+\.\d+)"
     r"\|sdk=(?P<sdk>[\w@.\-]+)\|sha=(?P<sha>[0-9a-f]{40}|UNKNOWN)\|tree=(?P<tree>clean|dirty|UNKNOWN)"
-    r"\|gen=(?P<gen>\d+)\|src=(?P<src>[0-9a-f]{64}|UNKNOWN)\|seeds=(?P<seeds>[\d,\-]+)"
+    r"\|gen=(?P<gen>none|UNKNOWN|[\w./\-]+(?:,[\w./\-]+)*)\|defs=(?P<defs>[0-9a-f]{64}|UNKNOWN)"
+    r"\|src=(?P<src>[0-9a-f]{64}|UNKNOWN)\|seeds=(?P<seeds>[\d,\-]+)"
     r"\|digest=(?P<digest>[0-9a-f]{64})")
 
 
+def settings_section(text, key):
+    """Same as SourceInfo.SettingsSection: the `  key:` line and every following line indented deeper than it."""
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if not line.startswith("  " + key + ":"):
+            continue
+        section = [line]
+        for following in lines[i + 1:]:
+            if len(following) - len(following.lstrip(" ")) <= 2:
+                break
+            section.append(following)
+        return "\n".join(section)
+    return "MISSING:" + key
+
+
+def hash_entries(entries):
+    lines = "".join(rel + "\0" + hashlib.sha256(data).hexdigest() + "\n" for rel, data in sorted(entries))
+    return hashlib.sha256(lines.encode("utf-8")).hexdigest()
+
+
 def source_hash_at(repo, sha):
-    """Same algorithm as SourceInfo.SourceHash in the fixture, computed from the commit instead of the working tree."""
-    out = subprocess.run(["git", "-C", repo, "ls-tree", "-r", "--name-only", sha, "--"] + list(SOURCE_DIRS),
+    """Same algorithm as SourceInfo.SourceHash in the fixture, computed from the commit instead of the working tree.
+    Returns (src, defs)."""
+    out = subprocess.run(["git", "-C", repo, "ls-tree", "-r", "-z", "--name-only", sha, "--"] + list(SOURCE_DIRS),
                          check=True, capture_output=True).stdout.decode("utf-8")
-    files = [f for f in out.splitlines() if f.endswith(".cs") or f.endswith(".asmdef")]
+    files = [f for f in out.split("\0") if f and f.lower().endswith(CODE_EXTENSIONS)]
     files.append("Packages/manifest.json")
-    files = sorted(files)
+    files.append(SETTINGS_FILE)
     request = "".join(sha + ":" + rel + "\n" for rel in files).encode("utf-8")
     data = subprocess.run(["git", "-C", repo, "cat-file", "--batch"], input=request,
                           check=True, capture_output=True).stdout
-    lines, pos = [], 0
+    blobs, pos = {}, 0
     for rel in files:
         end = data.index(b"\n", pos)
         header = data[pos:end].split(b" ")
         if len(header) != 3 or header[1] != b"blob":
             raise subprocess.CalledProcessError(1, "git cat-file --batch", output=data[pos:end])
         size = int(header[2])
-        blob = data[end + 1:end + 1 + size]
+        blobs[rel] = data[end + 1:end + 1 + size].replace(b"\r\n", b"\n")
         pos = end + 1 + size + 1
-        lines.append(rel + "\0" + hashlib.sha256(blob.replace(b"\r\n", b"\n")).hexdigest() + "\n")
-    return hashlib.sha256("".join(lines).encode("utf-8")).hexdigest()
+    settings_text = blobs.pop(SETTINGS_FILE).decode("utf-8")
+    settings = [(SETTINGS_FILE + "#" + key, settings_section(settings_text, key).encode("utf-8"))
+                for key in COMPILE_SETTINGS_KEYS]
+    return hash_entries(list(blobs.items()) + settings), hash_entries(settings)
 
 
 def fail(errors):
@@ -96,7 +135,7 @@ def main():
     try:
         resolved = subprocess.run(["git", "-C", args.repo, "rev-parse", "--verify", expected_sha + "^{commit}"],
                                   check=True, capture_output=True).stdout.decode().strip()
-        expected_src = source_hash_at(args.repo, expected_sha)
+        expected_src, expected_defs = source_hash_at(args.repo, expected_sha)
     except (subprocess.CalledProcessError, OSError) as e:
         fail(["cannot read expected commit %s from %s: %s" % (expected_sha, args.repo, e)])
     if resolved != expected_sha:
@@ -153,7 +192,21 @@ def main():
         if r.group("src") != expected_src:
             errors.append("source hash %s in %s(%s) differs from expected commit's %s"
                           % (r.group("src"), key[0], key[1], expected_src))
-        gens.add(int(r.group("gen")))
+        if r.group("defs") != expected_defs:
+            errors.append("compile settings (scriptingDefineSymbols/additionalCompilerArguments) hash %s in %s(%s) differs "
+                          "from expected commit's %s" % (r.group("defs"), key[0], key[1], expected_defs))
+        gen = r.group("gen")
+        if gen == "UNKNOWN":
+            errors.append("Unity-generated edit list unknown in %s(%s)" % key)
+        elif gen != "none":
+            names = gen.split(",")
+            outside = sorted(set(names) - UNITY_GENERATED_FILES)
+            if outside:
+                errors.append("modified files outside the allowed Unity-generated set in %s(%s): %s"
+                              % (key[0], key[1], ",".join(outside)))
+            if len(names) != len(set(names)) or names != sorted(names):
+                errors.append("malformed Unity-generated edit list in %s(%s): %s" % (key[0], key[1], gen))
+        gens.add(gen)
         apis.add(r.group("api"))
         shas.add(sha)
         digests.setdefault(key[0], set()).add(r.group("digest"))
@@ -169,9 +222,9 @@ def main():
     if errors:
         fail(errors)
     print("UNITY_M24_001_CORE_REGRESSION=PASS CASES=%d PROFILES=%d SKIPPED=0 INCONCLUSIVE=0 SHA=%s ENGINE_API=%s SDK=%s "
-          "TREE=clean SRC=%s UNITY_GENERATED_SETTINGS_EDITS=%s"
-          % (len(expected), len(PROFILES), shas.pop(), apis.pop(), SDK_PIN, expected_src,
-             ",".join(str(g) for g in sorted(gens))))
+          "TREE=clean DEFS=%s SRC=%s UNITY_GENERATED_EDITS=%s"
+          % (len(expected), len(PROFILES), shas.pop(), apis.pop(), SDK_PIN, expected_defs, expected_src,
+             ";".join(sorted(gens))))
     print("ENG_M24_001_ACCEPTANCE=NOT_VERIFIED (needs release-candidate SHA rerun, PlayMode SDK DemoGame replay "
           "per profile, redacted Drive evidence and independent QA)")
 
