@@ -133,7 +133,23 @@ namespace Match3.Engine.Tests.Editor
                 "Analytics", "ConsentAnalyticsGate.cs"));
             var readsTelemetryFlag = source.Contains("TelemetryEnabled") || source.Contains("GameBusinessProfile");
             Assert.IsFalse(readsTelemetryFlag, "finding changed: ConsentAnalyticsGate now reads the business profile; update ENG-M24-004/011");
+            // Limits of this check (QA N6): it pins only the public signature and the literal text of ConsentAnalyticsGate.cs.
+            // It cannot see an indirect read through another helper or file, a caller that combines the gate verdict with
+            // the business profile, or behaviour at runtime; it is a change alarm for the recorded finding, not a proof.
             Log(log, "finding.consent_gate", new[] { "params=" + string.Join(",", parameters), "reads_telemetry_enabled=" + readsTelemetryFlag });
+
+            // Finding (QA N4, no runtime change): no runtime path maps the age model (Identity.AgeCategory / ChildProfile)
+            // to Analytics.ConsentBasis; only ConsentAnalyticsGate.cs names the type, and ChildSafe comes from the TEST-SIDE
+            // mapping in TelemetrySession. Change alarm (source text only, same limits as above): fails if another engine or
+            // demo runtime file starts to reference ConsentBasis.
+            var root = M24ReceiptSource.RepositoryRoot();
+            var basisUsers = new[] { Path.Combine(root, "Packages", "com.match3.engine", "Runtime"), Path.Combine(root, "Assets", "Match3Demo", "Runtime") }
+                .Where(Directory.Exists)
+                .SelectMany(d => Directory.GetFiles(d, "*.cs", SearchOption.AllDirectories))
+                .Where(f => File.ReadAllText(f).Contains("ConsentBasis"))
+                .Select(f => Path.GetFileName(f)).OrderBy(f => f, StringComparer.Ordinal).ToArray();
+            CollectionAssert.AreEqual(new[] { "ConsentAnalyticsGate.cs" }, basisUsers,
+                "finding changed: a runtime file now references ConsentBasis; update ENG-M24-004 finding 7");
 
             Finish("M24_004_00_FiveProfilesShippedDefaultsAndRecordedGap", "ALL", log, Golden.Coverage,
                 "profiles=5,shipped_sink=Disabled,shipped_consent=not_configured,fresh_save_analytics=false,remote_flush=false," +
@@ -350,6 +366,13 @@ namespace Match3.Engine.Tests.Editor
                 ("cross_game_consent", () => Session(game, Idn.AgeCategory.Adult, false).With(s => s.Decide(AnalyticsConsent.Granted, "s1"))
                     .With(s => s.Consent = An.ConsentRecord.Create(other, An.ConsentBasis.ExplicitConsent)), "consent:GameIdMismatch"),
             };
+            // QA N1: consent_denied is checked on its own first, so a gate that stops refusing missing/non-explicit consent
+            // fails here under its own name, not only via the earlier shipped_default scenario.
+            var deniedTransport = new TestOnlyCountingTransport();
+            var denied = Session(game, Idn.AgeCategory.Adult, false).With(x => x.Decide(AnalyticsConsent.Denied, "s1")).Attach(deniedTransport);
+            denied.EmitStandardScript();
+            denied.Flush(An.PipelineBackend.LocalBuffer);
+            Assert.AreEqual(0, deniedTransport.Sent.Count, game + " consent_denied: nothing may reach the transport after a denial");
             foreach (var (name, make, expectedEligible) in scenarios)
             {
                 var transport = new TestOnlyCountingTransport();
@@ -363,6 +386,20 @@ namespace Match3.Engine.Tests.Editor
                 Assert.IsTrue(s.Refused.Count == emitted && s.Refused.All(x => x == expected), name + ": " + string.Join(";", s.Refused));
                 lines.Add(name + "=" + expected + ",snapshot=" + s.Snapshot.Consent + "/" + s.Snapshot.AnalyticsEnabled + ",refused=" + s.Refused.Count +
                           ",sent=" + transport.Sent.Count);
+            }
+
+            // QA N3: the Wonder_Pop guards of TrackingDenialGate and EventPipelineGate, exercised directly (the session above
+            // stops Wonder_Pop at ConsentAnalyticsGate first, so these guards were not reached there).
+            var trackOk = An.TrackingDenialGate.CanTrack(game, An.DenialRecord.Create(game, An.DenialReason.PolicyDefault, false),
+                An.DenialPolicy.Default, out var trackWhy);
+            var flushGate = An.EventPipelineGate.CanFlushBatch(game, An.PipelineBatch.Create(game, An.PipelineBackend.LocalBuffer, 1),
+                An.PipelinePolicy.Default);
+            Assert.AreEqual(game != WonderPop, trackOk, trackWhy);
+            Assert.AreEqual(game != WonderPop, flushGate.IsEligible, flushGate.Reason);
+            if (game == WonderPop)
+            {
+                Assert.AreEqual("WonderPopTrackingProhibited", trackWhy);
+                Assert.AreEqual("WonderPopPipelineProhibited", flushGate.Reason);
             }
 
             // Remote flush under the shipped pipeline policy: even with adult explicit consent nothing leaves the device.
@@ -400,6 +437,16 @@ namespace Match3.Engine.Tests.Editor
             // Observed (finding, no runtime change): ChildProfileRestrictionsGate does not restrict BehavioralProfiling for
             // the four titles under its Default policy; AgePrivacyMatrixGate and ConsentAnalyticsGate (ChildSafe) do.
             Assert.AreEqual(game != WonderPop, childProfiling, childProfilingWhy);
+            // QA N5: the same holds for RandomizedLootPack, SocialRank and ForcedStorePrompt (not owner-locked): permitted for
+            // the four titles under the Default policy without parental approval; Wonder_Pop needs parental approval.
+            foreach (var feature in new[] { Pv.ChildProfileFeature.RandomizedLootPack, Pv.ChildProfileFeature.SocialRank,
+                         Pv.ChildProfileFeature.ForcedStorePrompt })
+            {
+                var allowed = Pv.ChildProfileRestrictionsGate.CanEnableFeature(game, Pv.ChildRestrictionRecord.Create(game, feature, false, false),
+                    Pv.ChildProfilePolicy.Default, out var featureWhy);
+                Assert.AreEqual(game != WonderPop, allowed, feature + ": " + featureWhy);
+                if (game == WonderPop) Assert.AreEqual("WonderPopParentalApprovalRequired", featureWhy, feature.ToString());
+            }
             lines.Add("age=minor_save_analytics:" + minorSave.AnalyticsEnabled + ",minor_transition:" + minorTransition + ",age_matrix_profiling:" +
                       profiling + ",child_restrictions_profiling:" + (childProfiling ? "permitted" : childProfilingWhy));
             Log(log, "zero_transmission", lines);
