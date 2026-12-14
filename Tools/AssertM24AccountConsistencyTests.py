@@ -35,7 +35,8 @@ import AssertM24CoreRegressionTests as core  # noqa: E402  (shared tree/defs/src
 
 FIXTURE = "Match3.Engine.Tests.Editor.AccountCloudConsistencyMatrixTests"
 PROFILES = core.PROFILES
-SINGLE = ("M24_005_00_MatrixCoversFiveProfilesAndShippedPoliciesAreUnchanged",)
+SINGLE = ("M24_005_00_MatrixCoversFiveProfilesAndShippedPoliciesAreUnchanged",
+          "M24_005_07_SharedRuntimeStoresHaveNoPerPlayerPurge")
 PER_PROFILE = (
     "M24_005_01_GuestOfflinePlayIsQueuedAndReplayedExactlyOnce",
     "M24_005_02_ReinstallRestoresTheCloudVerifiedStateOnly",
@@ -43,11 +44,20 @@ PER_PROFILE = (
     "M24_005_04_PremiumIapAndAdGrantsStayManualRequired",
     "M24_005_05_ExportThenConfirmedDeletionLeavesNoRemnants",
     "M24_005_06_EndToEndChainLosesNothingGrantsOnceAndDeletesEverything",
+    "M24_005_08_DeletionGatesAgreeExceptTheObservedWonderPopContradiction",
 )
 NAME = re.compile(r"^" + re.escape(FIXTURE) + r'\.(M24_005_\d\d_\w+)(?:\("([^"]*)"\))?$')
 ASSERT_ONLY_PROFILE = "Wonder_Pop"
-COVERAGE_DIGEST = "6cba37447cbe19af1d026ec7bf6583e8bd0bcc9db104436ccae8acfbd5e836d1"
-COVERAGE_INV = "profiles=5,policies=shipped,store_restore=ON_HOLD,premium_balance=ON_HOLD"
+# single ("ALL") case -> (digest, invariants)
+SINGLE_PINS = {
+    "M24_005_00_MatrixCoversFiveProfilesAndShippedPoliciesAreUnchanged":
+        ("6cba37447cbe19af1d026ec7bf6583e8bd0bcc9db104436ccae8acfbd5e836d1",
+         "profiles=5,policies=shipped,store_restore=ON_HOLD,premium_balance=ON_HOLD"),
+    # control: Clear() is the only purge API and wipes a second player too (documented hazard, not a fix)
+    "M24_005_07_SharedRuntimeStoresHaveNoPerPlayerPurge":
+        ("0c563a198a7d024dd22ea9341df875865b77738138af0701a3a2ec91cc2a70ad",
+         "per_player_purge_api=none,clear_wipes_other_player=4,keyed_by_game_overwrite=2"),
+}
 # case -> (eligible digest, Wonder_Pop digest); also pinned inside the fixture.
 DIGESTS = {
     "M24_005_01_GuestOfflinePlayIsQueuedAndReplayedExactlyOnce":
@@ -63,11 +73,14 @@ DIGESTS = {
         ("12ca33484d8eaa90473a3756fdedbc16ebe6e0b621674166d50a49c398d22941",
          "cd60933dd5ff96d3941ffe36ebaf5308b83e6eab3ef229f8a67bf66c3058dd38"),
     "M24_005_05_ExportThenConfirmedDeletionLeavesNoRemnants":
-        ("0752c17219eeca776b188d0b6e7aca63acfc9905d2c058419f9fc2a3c8de4fdf",
+        ("8f5acd0fa1482bc453882f19b1e50b633249c1fd1c1eff1d8dc457e491bcdfd8",
          "b6c8daafaa1c85e5b7899fdf3baacaf8bc4c2afe495e1cac96cba248111d353e"),
     "M24_005_06_EndToEndChainLosesNothingGrantsOnceAndDeletesEverything":
-        ("a9eeafd22c176e5c51a3faf85292319582df3388f78ded1c0819b426a0998cb7",
+        ("17380564dbf96a8a928a75115be0f723c7d11b17b89a5d141bf3766a2373712d",
          "259b9cacd38c4909848ea71493e89d2b5ed3c69d1a35fb63f88f275f5002827d"),
+    "M24_005_08_DeletionGatesAgreeExceptTheObservedWonderPopContradiction":
+        ("d9933cce5f800ebddfd84377c7a7d3d0915efd78108eed92b04e198d2f7c5a75",
+         "5be04c38acdd360b9ab10e629607c5cb4806eefcb2b826c30b1f684b622bd312"),
 }
 # case -> (eligible invariants, Wonder_Pop invariants): the fixture's own assertions in one auditable line.
 INVARIANTS = {
@@ -90,6 +103,11 @@ INVARIANTS = {
     "M24_005_06_EndToEndChainLosesNothingGrantsOnceAndDeletesEverything":
         ("lost=0,double_grant=0,coins=140,grants=4,remnants=0,premium=ManualRequired",
          "steps_refused=8,cloud_docs=0,merge=WonderPopMergeProhibited,wp=prohibited"),
+    # observed Wonder_Pop gate contradiction: an open owner/privacy flag, not a decision
+    "M24_005_08_DeletionGatesAgreeExceptTheObservedWonderPopContradiction":
+        ("deletion_flow=permits,retention_deletion=permits,local_save=permits,gates_agree=true",
+         "deletion_flow=WonderPopDeletionProhibited,retention_deletion=permits,local_save=WonderPopSaveProhibited,"
+         "gates_agree=false,owner_privacy_flag=OPEN_NO_DECISION"),
 }
 RECEIPT = re.compile(
     r"M24A1\|case=(?P<case>[\w]+)\|profile=(?P<profile>[\w]+)\|engineApi=(?P<api>\d+\.\d+\.\d+)"
@@ -201,7 +219,7 @@ def main():
                 errors.append("malformed Unity-generated edit list in %s(%s): %s" % (key[0], key[1], gen))
         gens.add(gen)
         if key[1] == "ALL":
-            want_digest, want_inv = COVERAGE_DIGEST, COVERAGE_INV
+            want_digest, want_inv = SINGLE_PINS[key[0]]
         else:
             column = 1 if key[1] == ASSERT_ONLY_PROFILE else 0
             want_digest, want_inv = DIGESTS[key[0]][column], INVARIANTS[key[0]][column]
@@ -223,6 +241,8 @@ def main():
           % (len(expected), len(PROFILES), expected_sha, core.ENGINE_API, expected_defs, expected_src,
              ";".join(sorted(gens)), len(invs)))
     print("EXCLUDED_ON_HOLD=store_restore,authoritative_premium_balance")
+    print("OWNER_PRIVACY_FLAG=Wonder_Pop deletion gates disagree (DataExportRetentionGate permits, DeletionFlowGate refuses); "
+          "OPEN_NO_DECISION")
     print("ENG_M24_005_ACCEPTANCE=NOT_VERIFIED (needs the real Cloudflare backend, real devices, redacted Drive evidence "
           "and independent read-only QA)")
 

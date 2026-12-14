@@ -46,6 +46,9 @@ namespace Match3.Engine.Tests.Editor
         // [eligible, Wonder_Pop] digests per case.
         private static class Golden
         {
+            public const string SharedStores = "0c563a198a7d024dd22ea9341df875865b77738138af0701a3a2ec91cc2a70ad";
+            public static readonly string[] DeletionGateAgreement =
+                { "d9933cce5f800ebddfd84377c7a7d3d0915efd78108eed92b04e198d2f7c5a75", "5be04c38acdd360b9ab10e629607c5cb4806eefcb2b826c30b1f684b622bd312" };
             public const string Coverage = "6cba37447cbe19af1d026ec7bf6583e8bd0bcc9db104436ccae8acfbd5e836d1";
             public static readonly string[] OfflineQueueReplay =
                 { "599ce50c1996bb2c1da7730a0bd1d08a66e44c312b65f89650fb5c39966bd497", "471700326bebbcf2a6c164ce8cb86a5ad7d5eaf215580ad6fc4855ea7e199447" };
@@ -56,9 +59,9 @@ namespace Match3.Engine.Tests.Editor
             public static readonly string[] PremiumOnHold =
                 { "12ca33484d8eaa90473a3756fdedbc16ebe6e0b621674166d50a49c398d22941", "cd60933dd5ff96d3941ffe36ebaf5308b83e6eab3ef229f8a67bf66c3058dd38" };
             public static readonly string[] ExportDeletion =
-                { "0752c17219eeca776b188d0b6e7aca63acfc9905d2c058419f9fc2a3c8de4fdf", "b6c8daafaa1c85e5b7899fdf3baacaf8bc4c2afe495e1cac96cba248111d353e" };
+                { "8f5acd0fa1482bc453882f19b1e50b633249c1fd1c1eff1d8dc457e491bcdfd8", "b6c8daafaa1c85e5b7899fdf3baacaf8bc4c2afe495e1cac96cba248111d353e" };
             public static readonly string[] EndToEnd =
-                { "a9eeafd22c176e5c51a3faf85292319582df3388f78ded1c0819b426a0998cb7", "259b9cacd38c4909848ea71493e89d2b5ed3c69d1a35fb63f88f275f5002827d" };
+                { "17380564dbf96a8a928a75115be0f723c7d11b17b89a5d141bf3766a2373712d", "259b9cacd38c4909848ea71493e89d2b5ed3c69d1a35fb63f88f275f5002827d" };
         }
 
         private static readonly DateTime T0 = new DateTime(2026, 12, 14, 8, 0, 0, DateTimeKind.Utc);
@@ -366,7 +369,9 @@ namespace Match3.Engine.Tests.Editor
                 Assert.AreEqual(Parse(ch.CloudFinal).RewardLedgerSnapshot, ch.ExportLedger);
                 AssertFinal(Parse(ch.ExportDocument));
                 Assert.AreEqual("win=applied;queue=queued", ch.PendingAtDeletion, "one diff is still queued on a device");
-                StringAssert.Contains(",queued=2,", ch.StoresBeforeDeletion, "the queued entry and its payload exist before deletion");
+                StringAssert.Contains(",queued=4,", ch.StoresBeforeDeletion,
+                    "device a's unsynced diff and device a2's pending diff (entry + payload each) exist before deletion");
+                Assert.AreEqual("devices=11,cloud_branches=8", ch.PurgeScope, "every device object and cloud branch is in scope");
                 Assert.AreEqual("delete=True:;confirm=True", ch.DeletionGate);
                 Assert.AreEqual("unconfirmed=kept:" + ch.StoresBeforeDeletion, ch.Unconfirmed, "no confirmation, nothing removed");
                 Assert.AreEqual("purge_not_scheduled=PurgeNotScheduled;kept:" + ch.StoresBeforeDeletion, ch.Unscheduled);
@@ -376,7 +381,7 @@ namespace Match3.Engine.Tests.Editor
                 Assert.AreEqual(4, ch.RetentionLogCount);
                 Assert.IsTrue(ch.AuditsArePlayerFree, "audit entries carry the game and an opaque requestor only");
                 Log(log, "export", new[] { ch.ExportGate });
-                Log(log, "deletion", new[] { ch.DeletionGate, ch.Unconfirmed, ch.Unscheduled, ch.PurgeGates });
+                Log(log, "deletion", new[] { ch.DeletionGate, ch.Unconfirmed, ch.Unscheduled, ch.PurgeGates, ch.PurgeScope });
                 Log(log, "stores", new[] { ch.StoresBeforeDeletion, ch.StoresAfterDeletion });
                 Log(log, "audit", new[] { "deletion=" + ch.DeletionAuditCount, "retention=" + ch.RetentionLogCount });
                 inv = "export=full,unconfirmed_deleted=0,remnants=0,audit_player_free=true";
@@ -426,6 +431,127 @@ namespace Match3.Engine.Tests.Editor
                       ",remnants=0,premium=ManualRequired";
             }
             Finish("M24_005_06_EndToEndChainLosesNothingGrantsOnceAndDeletesEverything", game, log, Pick(Golden.EndToEnd, game), inv);
+        }
+
+        // ---------------- 07: control - shared runtime stores have no per-player purge ----------------
+
+        [Test]
+        public void M24_005_07_SharedRuntimeStoresHaveNoPerPlayerPurge()
+        {
+            // Control for case 05: the deletion there empties these stores with Clear(), the only purge API they have.
+            // Here a SECOND player's entries share each store; Clear() removes them too (hazard, documented as observed),
+            // and the per-game-keyed stores hold one entry per game, so a second player overwrites the first.
+            var log = new StringBuilder();
+            var apis = new List<string>();
+            foreach (var type in new[] { typeof(IdempotencyLedger), typeof(CloudSaveLog), typeof(LinkAuditLog), typeof(MigrationAuditLog),
+                         typeof(GuestIdentityStore), typeof(SaveRevisionLog) })
+            {
+                var methods = type.GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance |
+                                              System.Reflection.BindingFlags.DeclaredOnly)
+                    .Where(m => !m.IsSpecialName).Select(m => m.Name).Distinct().OrderBy(n => n, StringComparer.Ordinal).ToList();
+                Assert.IsFalse(methods.Any(n => n.StartsWith("Remove", StringComparison.Ordinal) || n.StartsWith("Delete", StringComparison.Ordinal) ||
+                                               n.StartsWith("Purge", StringComparison.Ordinal) || n.StartsWith("Forget", StringComparison.Ordinal)),
+                    type.Name + " has a per-entry purge API now; update this control: " + string.Join(",", methods));
+                apis.Add(type.Name + "=" + string.Join(",", methods));
+            }
+            var outcomes = new List<string>();
+            foreach (var game in ExpectedProfiles)
+            {
+                var tx = new IdempotencyLedger();
+                Assert.IsTrue(tx.TryRecord(TransactionId.FromExisting("p1-tx", game, "offline_queue")));
+                Assert.IsTrue(tx.TryRecord(TransactionId.FromExisting("p2-tx", game, "offline_queue")));
+                tx.Clear(); // deleting player 1
+                Assert.IsFalse(tx.IsRecorded("p2-tx"), "player 2's transaction record is wiped as well");
+
+                var tokens = new CloudSaveLog();
+                tokens.Record(CloudSaveToken.Create(game, CloudSaveSlot.CloudPrimary, "p1-token-hash"), true, "Eligible");
+                tokens.Record(CloudSaveToken.Create(game, CloudSaveSlot.CloudPrimary, "p2-token-hash"), true, "Eligible");
+                tokens.Clear();
+                Assert.AreEqual(0, tokens.Count, "player 2's token record is wiped as well");
+
+                var links = new LinkAuditLog();
+                links.Record(LinkRequest.Create(game, "guest-p1", "account-p1"), true, "UserConfirmedLink");
+                links.Record(LinkRequest.Create(game, "guest-p2", "account-p2"), true, "UserConfirmedLink");
+                links.Clear();
+                Assert.AreEqual(0, links.Count);
+
+                var migrations = new MigrationAuditLog();
+                migrations.Record(MigrationContext.Create(game, MigrationTrigger.NewDevice, "device-p1"), true, "RestoredFromCloud");
+                migrations.Record(MigrationContext.Create(game, MigrationTrigger.NewDevice, "device-p2"), true, "RestoredFromCloud");
+                migrations.Clear();
+                Assert.AreEqual(0, migrations.Count);
+
+                var guests = new GuestIdentityStore();
+                guests.Store(new GuestIdentity(game, "guest-p1", false));
+                guests.Store(new GuestIdentity(game, "guest-p2", false));
+                Assert.AreEqual(1, guests.Count, "one identity per game: player 2 overwrote player 1");
+                Assert.IsTrue(guests.TryGet(game, out var kept));
+                Assert.AreEqual("guest-p2", kept.LocalKey);
+
+                var revisions = new SaveRevisionLog();
+                revisions.Record(SaveSnapshot.Create(game, 1, 3));
+                revisions.Record(SaveSnapshot.Create(game, 1, 7));
+                Assert.AreEqual(1, revisions.Count, "one revision per game, not per player");
+                Assert.IsTrue(revisions.TryGet(game, out var latest));
+                Assert.AreEqual(7, latest.Revision);
+                outcomes.Add(game + ":tx_p2=" + tx.IsRecorded("p2-tx") + ",tokens=" + tokens.Count + ",links=" + links.Count +
+                             ",migrations=" + migrations.Count + ",guest=" + kept.LocalKey + ",revision=" + latest.Revision);
+            }
+            Log(log, "apis", apis);
+            Log(log, "second_player", outcomes);
+            Finish("M24_005_07_SharedRuntimeStoresHaveNoPerPlayerPurge", "ALL", log, Golden.SharedStores,
+                "per_player_purge_api=none,clear_wipes_other_player=4,keyed_by_game_overwrite=2");
+        }
+
+        // ---------------- 08: deletion gates agree, except Wonder_Pop (observed contradiction, owner flag) ----------------
+
+        [TestCaseSource(nameof(Profiles))]
+        public void M24_005_08_DeletionGatesAgreeExceptTheObservedWonderPopContradiction(string game)
+        {
+            // Observed behaviour only, not a decision: no runtime code is changed. For Wonder_Pop the retention gate permits
+            // a user-initiated deletion with a scheduled purge while DeletionFlowGate refuses deletion and SaveSnapshotGate
+            // refuses local save. Recorded as an open owner/privacy flag.
+            var log = new StringBuilder();
+            var flow = DeletionFlowGate.CanInitiateDeletion(game, DeletionPolicy.Default);
+            var save = SaveSnapshotGate.CanSaveLocally(game, SaveField.Progression, SaveSchemaPolicy.Default);
+            var retention = new List<string>();
+            foreach (var (action, user, pending) in new[]
+                     {
+                         (DataRetentionAction.DeletionRequest, true, true), (DataRetentionAction.BackupPurge, true, true),
+                         (DataRetentionAction.SdkDataPurge, true, true), (DataRetentionAction.DeletionRequest, false, true),
+                         (DataRetentionAction.DeletionRequest, true, false)
+                     })
+            {
+                var ok = DataExportRetentionGate.CanProcessDataAction(game, DataRetentionRecord.Create(game, action, user, pending),
+                    DataRetentionPolicy.Default, out var why);
+                retention.Add(action + (user ? ":user" : ":system") + (pending ? ":scheduled" : ":unscheduled") + "=" + ok +
+                              (why.Length > 0 ? ":" + why : ""));
+            }
+            var expectedRetention = new[]
+            {
+                "DeletionRequest:user:scheduled=True", "BackupPurge:user:scheduled=True", "SdkDataPurge:user:scheduled=True",
+                "DeletionRequest:system:scheduled=True", "DeletionRequest:user:unscheduled=False:PurgeNotScheduled"
+            };
+            CollectionAssert.AreEqual(expectedRetention, retention, "the retention gate treats every profile alike");
+            string inv;
+            if (game == WonderPop)
+            {
+                Assert.IsFalse(flow.eligible);
+                Assert.AreEqual("WonderPopDeletionProhibited", flow.reason);
+                Assert.AreEqual("WonderPopSaveProhibited", save.Reason);
+                inv = "deletion_flow=WonderPopDeletionProhibited,retention_deletion=permits,local_save=WonderPopSaveProhibited," +
+                      "gates_agree=false,owner_privacy_flag=OPEN_NO_DECISION";
+            }
+            else
+            {
+                Assert.IsTrue(flow.eligible, flow.reason);
+                Assert.IsTrue(save.IsEligible);
+                inv = "deletion_flow=permits,retention_deletion=permits,local_save=permits,gates_agree=true";
+            }
+            Log(log, "flow", new[] { flow.eligible + ":" + flow.reason, "save=" + save.Reason });
+            Log(log, "retention", retention);
+            Finish("M24_005_08_DeletionGatesAgreeExceptTheObservedWonderPopContradiction", game, log,
+                Pick(Golden.DeletionGateAgreement, game), inv);
         }
 
         // ---------------- chain ----------------
@@ -765,7 +891,7 @@ namespace Match3.Engine.Tests.Editor
             public int QueueDepthBeforeReconnect, LocalRevisionBeforeReconnect, QueueDepthAfterReconnect, UnsyncedQueuedBeforeUninstall,
                 MigrationAuditCount, LinkAuditCount, DeletionAuditCount, RetentionLogCount;
             public bool AuditsArePlayerFree;
-            public string PendingAtDeletion;
+            public string PendingAtDeletion, PurgeScope;
             public List<string> SyncedAttempts, SyncedEarns, SyncedGrantLevels;
             public List<long> SyncedGrantAmounts;
 
@@ -790,6 +916,10 @@ namespace Match3.Engine.Tests.Editor
                 var origin = c.Origin();
                 var a = new Device(c, origin) { Origin = origin };
                 a.Guests.Store(new GuestIdentity(game, GuestKey, false));
+                // Deletion scope: every device object (including uninstalled device a with its unsynced queue) and every
+                // cloud branch (the clones are alternative timelines of the same cloud) created by this chain.
+                var allDevices = new List<Device> { a };
+                var allServers = new List<Server> { server };
                 var d1 = Win("tx-a-1", "a1", "L1", 120, T0.AddMinutes(10), 20);
                 var d2 = Win("tx-a-2", "a2", "L2", 210, T0.AddMinutes(20), 50);
                 var d3 = Earn("tx-a-3", "e1", "I1", T0.AddMinutes(25));
@@ -830,6 +960,7 @@ namespace Match3.Engine.Tests.Editor
                 var b2 = Restore(server, MigrationTrigger.NewDevice, "device-a2", migrations, out _);
                 var b3 = Restore(server, MigrationTrigger.NewDevice, "device-a2", migrations, out _);
                 var b4 = Restore(server, MigrationTrigger.NewDevice, "device-a2", migrations, out _);
+                allDevices.AddRange(new[] { a2, b, b2, b3, b4 });
 
                 var d5 = Win("tx-a2-1", "a3r", "L3", 300, T0.AddHours(3), 40);
                 a2.Play(d5, d5.At);
@@ -861,6 +992,7 @@ namespace Match3.Engine.Tests.Editor
                 var docOnlyServer = server.Clone();
                 var conflictServer = server.Clone();
                 var regressionServer = server.Clone();
+                allServers.AddRange(new[] { docOnlyServer, conflictServer, regressionServer });
 
                 // (i) main: B replays its diffs, then the document merge.
                 ch.ReconnectB = ReconnectCapturing(b, server, T0.AddHours(5), out ch.CloudBeforeBSync, out var mergeB);
@@ -872,7 +1004,9 @@ namespace Match3.Engine.Tests.Editor
                 // (iii) conflict: B3 cleared L3 at another time.
                 ch.ReconnectB3 = ReconnectCapturing(b3, conflictServer, T0.AddHours(5), out ch.CloudConflictBeforeSync, out _);
                 ch.CloudConflictAfterSync = conflictServer.Text;
-                ch.LocalB3AfterResolve = Restore(conflictServer, MigrationTrigger.NewDevice, "device-b3", null, out _).Local.ToCanonical();
+                var b3Resolved = Restore(conflictServer, MigrationTrigger.NewDevice, "device-b3", null, out _);
+                allDevices.Add(b3Resolved);
+                ch.LocalB3AfterResolve = b3Resolved.Local.ToCanonical();
                 // (iv) one edit since an older sync point: the gate cannot order the revisions and fails closed.
                 ch.ReconnectB4 = ReconnectCapturing(b4, regressionServer, T0.AddHours(5), out ch.CloudRegressionBeforeSync, out _);
                 ch.CloudRegressionAfterSync = regressionServer.Text;
@@ -894,6 +1028,8 @@ namespace Match3.Engine.Tests.Editor
                 {
                     var premiumServer = server.Clone();
                     var p = Restore(premiumServer, MigrationTrigger.NewDevice, "device-b", null, out _);
+                    allServers.Add(premiumServer);
+                    allDevices.Add(p);
                     var played = p.Play(diff, diff.At);
                     p.RequestSync();
                     var before = premiumServer.Text;
@@ -904,6 +1040,8 @@ namespace Match3.Engine.Tests.Editor
                 {
                     var remoteServer = server.Clone();
                     var q = Restore(remoteServer, MigrationTrigger.NewDevice, "device-b", null, out _);
+                    allServers.Add(remoteServer);
+                    allDevices.Add(q);
                     var played = q.Play(Win("tx-q-1", "q-a6", "L5", 150, T0.AddHours(6)), T0.AddHours(6));
                     q.RequestSync();
                     remoteServer.Clock = T0.AddHours(6).AddMinutes(30);
@@ -925,18 +1063,20 @@ namespace Match3.Engine.Tests.Editor
                     ch.ExportDocument = server.Text;
                     ch.ExportLedger = server.Ledgers[server.Key];
                 }
-                var devices = new[] { a2, b };
+                var devices = allDevices.ToArray();
+                var servers = allServers.ToArray();
+                ch.PurgeScope = "devices=" + devices.Length + ",cloud_branches=" + servers.Length;
                 var deletions = new DeletionAuditLog();
                 var requestor = "requestor-" + Sha(game + "/" + Player).Substring(0, 12);
                 var request = DeletionRequest.Create(game, DeletionScope.Full, requestor);
                 var del = DeletionFlowGate.CanInitiateDeletion(game, DeletionPolicy.Default);
                 ch.DeletionGate = "delete=" + del.eligible + ":" + del.reason + ";confirm=" + DeletionFlowGate.RequiresConfirmation(DeletionPolicy.Default);
-                ch.StoresBeforeDeletion = Stores(server, devices, migrations, links);
+                ch.StoresBeforeDeletion = Stores(servers, devices, migrations, links);
                 deletions.Record(request, false, "AwaitingExplicitConfirmation");
-                ch.Unconfirmed = "unconfirmed=kept:" + Stores(server, devices, migrations, links);
+                ch.Unconfirmed = "unconfirmed=kept:" + Stores(servers, devices, migrations, links);
                 var unscheduled = DataRetentionRecord.Create(game, DataRetentionAction.DeletionRequest, true, false);
                 DataExportRetentionGate.CanProcessDataAction(game, unscheduled, DataRetentionPolicy.Default, out var unscheduledWhy);
-                ch.Unscheduled = "purge_not_scheduled=" + unscheduledWhy + ";kept:" + Stores(server, devices, migrations, links);
+                ch.Unscheduled = "purge_not_scheduled=" + unscheduledWhy + ";kept:" + Stores(servers, devices, migrations, links);
                 var gates = new List<string>();
                 foreach (var action in new[] { DataRetentionAction.DeletionRequest, DataRetentionAction.BackupPurge, DataRetentionAction.SdkDataPurge })
                 {
@@ -948,11 +1088,11 @@ namespace Match3.Engine.Tests.Editor
                 ch.PurgeGates = string.Join(";", gates);
                 Assert.IsTrue(del.eligible && DeletionFlowGate.IsFullScopeDeletion(request));
                 deletions.Record(request, true, "ConfirmedAndPurgeScheduled");
-                var removedTransactions = server.Transactions[server.Key];
-                var removedValues = server.TransactionValues[server.Key];
-                Delete(server, devices, migrations, links);
-                ch.StoresAfterDeletion = Stores(server, devices, migrations, links);
-                ch.Remnants = Remnants(server, devices, migrations, links, removedTransactions, removedValues);
+                var removed = servers.Where(x => x.Transactions.ContainsKey(x.Key))
+                    .Select(x => (x.Transactions[x.Key], x.TransactionValues[x.Key])).ToList();
+                Delete(servers, devices, migrations, links);
+                ch.StoresAfterDeletion = Stores(servers, devices, migrations, links);
+                ch.Remnants = Remnants(servers, devices, migrations, links, removed);
                 ch.DeletionAuditCount = deletions.Count;
                 ch.RetentionLogCount = retention.Count;
                 ch.AuditsArePlayerFree = deletions.HasEntry(game) && retention.HasEntry(game) && !requestor.Contains(Player) &&
@@ -1065,21 +1205,27 @@ namespace Match3.Engine.Tests.Editor
             return outs;
         }
 
-        private static string Stores(Server server, Device[] devices, MigrationAuditLog migrations, LinkAuditLog links) =>
-            "docs=" + server.Docs.Count + ",ledgers=" + server.Ledgers.Count + ",tx=" + server.Transactions.Values.Sum(t => t.Count) +
-            ",tokens=" + server.Tokens.Count + ",local=" + devices.Count(d => d.Local != null) +
-            ",queued=" + devices.Sum(d => d.Queue.Count + d.Payloads.Count) + ",guests=" + devices.Sum(d => d.Guests.Count) +
-            ",revisions=" + devices.Sum(d => d.Revisions.Count) + ",migrations=" + migrations.Count + ",links=" + links.Count;
+        private static string Stores(Server[] servers, Device[] devices, MigrationAuditLog migrations, LinkAuditLog links) =>
+            "docs=" + servers.Sum(x => x.Docs.Count) + ",ledgers=" + servers.Sum(x => x.Ledgers.Count) +
+            ",tx=" + servers.Sum(x => x.Transactions.Values.Sum(t => t.Count)) + ",tokens=" + servers.Sum(x => x.Tokens.Count) +
+            ",local=" + devices.Count(d => d.Local != null) + ",queued=" + devices.Sum(d => d.Queue.Count + d.Payloads.Count) +
+            ",guests=" + devices.Sum(d => d.Guests.Count) + ",revisions=" + devices.Sum(d => d.Revisions.Count) +
+            ",migrations=" + migrations.Count + ",links=" + links.Count;
 
-        /// <summary>Confirmed full deletion: every player-bearing store is emptied through its runtime API.</summary>
-        private static void Delete(Server server, Device[] devices, MigrationAuditLog migrations, LinkAuditLog links)
+        /// <summary>TEST-SIDE deletion executor (the engine has no runtime deletion executor and no persistence): it removes
+        /// the stand-in cloud entries and calls the runtime stores' own Clear(); the remnant check then reads the runtime
+        /// stores back through Count/HasEntry/TryGet/IsRecorded. Clear() is all-or-nothing (see case 07).</summary>
+        private static void Delete(Server[] servers, Device[] devices, MigrationAuditLog migrations, LinkAuditLog links)
         {
-            server.Docs.Remove(server.Key);
-            server.Ledgers.Remove(server.Key);
-            server.Transactions[server.Key].Clear();
-            server.Transactions.Remove(server.Key);
-            server.TransactionValues.Remove(server.Key);
-            server.Tokens.Clear();
+            foreach (var server in servers)
+            {
+                server.Docs.Remove(server.Key);
+                server.Ledgers.Remove(server.Key);
+                if (server.Transactions.TryGetValue(server.Key, out var tx)) tx.Clear();
+                server.Transactions.Remove(server.Key);
+                server.TransactionValues.Remove(server.Key);
+                server.Tokens.Clear();
+            }
             foreach (var d in devices)
             {
                 d.Local = null;
@@ -1092,16 +1238,20 @@ namespace Match3.Engine.Tests.Editor
             links.Clear();
         }
 
-        private static List<string> Remnants(Server server, Device[] devices, MigrationAuditLog migrations, LinkAuditLog links,
-            IdempotencyLedger removedTransactions, List<string> removedValues)
+        private static List<string> Remnants(Server[] servers, Device[] devices, MigrationAuditLog migrations, LinkAuditLog links,
+            List<(IdempotencyLedger Ledger, List<string> Values)> removed)
         {
             var found = new List<string>();
-            var game = server.C.Game;
-            if (server.Docs.ContainsKey(server.Key) || server.Docs.Values.Any(t => t.Contains(Player))) found.Add("save-doc");
-            if (server.Ledgers.ContainsKey(server.Key) || server.Ledgers.Values.Any(t => t.Contains(Player))) found.Add("ledger");
-            if (server.Transactions.ContainsKey(server.Key) || removedTransactions.Count != 0 ||
-                removedValues.Any(removedTransactions.IsRecorded)) found.Add("transactions");
-            if (server.Tokens.Count != 0 || server.Tokens.HasEntry(game)) found.Add("provider-token");
+            var game = servers[0].C.Game;
+            for (var i = 0; i < servers.Length; i++)
+            {
+                var server = servers[i];
+                if (server.Docs.ContainsKey(server.Key) || server.Docs.Values.Any(t => t.Contains(Player))) found.Add("cloud" + i + "-save-doc");
+                if (server.Ledgers.ContainsKey(server.Key) || server.Ledgers.Values.Any(t => t.Contains(Player))) found.Add("cloud" + i + "-ledger");
+                if (server.Transactions.ContainsKey(server.Key)) found.Add("cloud" + i + "-transactions");
+                if (server.Tokens.Count != 0 || server.Tokens.HasEntry(game)) found.Add("cloud" + i + "-provider-token");
+            }
+            if (removed.Any(r => r.Ledger.Count != 0 || r.Values.Any(r.Ledger.IsRecorded))) found.Add("transactions");
             for (var i = 0; i < devices.Length; i++)
             {
                 var d = devices[i];
