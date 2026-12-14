@@ -51,7 +51,11 @@ are both valid for the same signed bytes: signatures are malleable.
 - `ConfigTrustedKeys` rejects a key set that pins the same public key for two environments, and rejects duplicate key
   ids. Revocation is by key id.
 - `ConfigReleasePipeline` takes one `ConfigReleaseSigner(environment, keyId, sign)` per environment, with a distinct
-  key id for each. Releasing to an environment without a signer fails with `NoSignerForEnvironment`.
+  key id for each, plus the pinned `ConfigTrustedKeys` of the game build. Releasing to an environment without a signer
+  fails with `NoSignerForEnvironment`. Before a record is appended to the release log, the signer's key id must be
+  pinned, unrevoked and pinned for the target environment (`UnknownKey`, `RevokedKey`, `KeyEnvironmentMismatch`),
+  and the signer's output must verify against that pinned public key (`SignerKeyMismatch`, e.g. a signer wired to
+  another environment's key). Nothing is logged or released in either case.
 - The record environment must also equal the client's environment (`WrongEnvironment`).
 
 ## Fail closed on unexpected exceptions

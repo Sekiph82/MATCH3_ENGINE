@@ -66,7 +66,7 @@ namespace Match3.Engine.Tests.Editor
         private static ConfigReleasePipeline Pipeline(TestKey key = null, string game = Game)
         {
             key = key ?? K1;
-            return new ConfigReleasePipeline(game, key.Signers());
+            return new ConfigReleasePipeline(game, key.Signers(), Keys(key));
         }
 
         internal static string Bundle(long version, string coins = "100", string difficulty = "normal", string game = Game,
@@ -557,18 +557,69 @@ namespace Match3.Engine.Tests.Editor
         [Test]
         public void Pipeline_SignsEachEnvironmentWithItsOwnKey_AndFailsClosedWithoutOne()
         {
-            var prodOnly = new ConfigReleasePipeline(Game, K1.Signers().Where(x => x.Environment == ConfigEnvironment.Prod));
+            var prodOnly = new ConfigReleasePipeline(Game, K1.Signers().Where(x => x.Environment == ConfigEnvironment.Prod), Keys(K1));
             Assert.AreEqual(R.NoSignerForEnvironment, prodOnly.Promote(Bundle(1), ConfigEnvironment.Dev, "author-1", null, At(1)).Reason);
             Assert.AreEqual(0, prodOnly.Log.Entries.Count);
             Assert.Throws<ArgumentException>(() => new ConfigReleasePipeline(Game, new[]
             {
                 new ConfigReleaseSigner(ConfigEnvironment.Staging, "same-id", K1.Sign),
                 new ConfigReleaseSigner(ConfigEnvironment.Prod, "same-id", K1.Sign)
-            }), "key ids must differ between environments");
-            Assert.Throws<ArgumentException>(() => new ConfigReleasePipeline(Game, K1.Signers().Concat(K2.Signers())),
+            }, Keys(K1)), "key ids must differ between environments");
+            Assert.Throws<ArgumentException>(() => new ConfigReleasePipeline(Game, K1.Signers().Concat(K2.Signers()), Keys(K1, K2)),
                 "one signer per environment");
-            Assert.Throws<ArgumentNullException>(() => new ConfigReleasePipeline(Game, null));
+            Assert.Throws<ArgumentNullException>(() => new ConfigReleasePipeline(Game, null, Keys(K1)));
+            Assert.Throws<ArgumentNullException>(() => new ConfigReleasePipeline(Game, K1.Signers(), null), "pinned keys are required");
             Assert.Throws<ArgumentException>(() => new ConfigReleaseSigner(ConfigEnvironment.Prod, "bad id", K1.Sign));
+        }
+
+        [Test]
+        public void Pipeline_WrongKeySigner_RejectedBeforeTheReleaseLog()
+        {
+            // The Prod signer is wired to the Staging private key under the Prod key id (misconfigured backend).
+            var miswired = K1.Signers().Where(x => x.Environment != ConfigEnvironment.Prod).Concat(new[]
+            {
+                new ConfigReleaseSigner(ConfigEnvironment.Prod, K1.KeyId(ConfigEnvironment.Prod),
+                    payload => K1.Sign(ConfigEnvironment.Staging, payload))
+            });
+            var p = new ConfigReleasePipeline(Game, miswired, Keys(K1));
+            Assert.IsTrue(p.Promote(Bundle(1), ConfigEnvironment.Dev, "author-1", null, At(1)).Succeeded);
+            Assert.IsTrue(p.Promote(Bundle(1), ConfigEnvironment.Staging, "author-1", null, At(1)).Succeeded);
+            Assert.AreEqual(2, p.Log.Entries.Count);
+            var head = p.Log.HeadHash;
+
+            var op = p.Promote(Bundle(1), ConfigEnvironment.Prod, "author-1", TwoApprovers, At(1));
+            Assert.IsFalse(op.Succeeded);
+            Assert.AreEqual(R.SignerKeyMismatch, op.Reason);
+            Assert.IsNull(op.Record);
+            Assert.IsNull(op.SignatureBlock);
+            Assert.AreEqual(2, p.Log.Entries.Count, "nothing appended to the release log");
+            Assert.AreEqual(head, p.Log.HeadHash);
+            Assert.IsNull(p.Live(ConfigEnvironment.Prod));
+
+            // A signer using a random (never pinned) key under a pinned id is refused the same way.
+            EcdsaP256.GenerateKey(out var roguePrivate, out _);
+            var rogue = new ConfigReleasePipeline(Game, new[]
+            {
+                new ConfigReleaseSigner(ConfigEnvironment.Dev, K1.KeyId(ConfigEnvironment.Dev), payload => EcdsaP256.Sign(roguePrivate, payload))
+            }, Keys(K1));
+            Assert.AreEqual(R.SignerKeyMismatch, rogue.Promote(Bundle(1), ConfigEnvironment.Dev, "author-1", null, At(1)).Reason);
+            Assert.AreEqual(0, rogue.Log.Entries.Count);
+
+            // The signer's key id must be pinned, unrevoked and pinned for the target environment.
+            Assert.AreEqual(R.UnknownKey, new ConfigReleasePipeline(Game, K1.Signers(), Keys(K2))
+                .Promote(Bundle(1), ConfigEnvironment.Dev, "author-1", null, At(1)).Reason);
+            Assert.AreEqual(R.RevokedKey, new ConfigReleasePipeline(Game, K1.Signers(), Keys(new[] { K1 }, new[] { K1.Id }))
+                .Promote(Bundle(1), ConfigEnvironment.Dev, "author-1", null, At(1)).Reason);
+            var stagingIdForDev = new ConfigReleasePipeline(Game, new[]
+            {
+                new ConfigReleaseSigner(ConfigEnvironment.Dev, K1.KeyId(ConfigEnvironment.Staging), payload => K1.Sign(ConfigEnvironment.Staging, payload))
+            }, Keys(K1));
+            Assert.AreEqual(R.KeyEnvironmentMismatch, stagingIdForDev.Promote(Bundle(1), ConfigEnvironment.Dev, "author-1", null, At(1)).Reason);
+            Assert.AreEqual(0, stagingIdForDev.Log.Entries.Count);
+
+            // The correctly wired pipeline releases and the client accepts.
+            var good = ToProd(Pipeline(), Bundle(1), 1, TwoApprovers);
+            Assert.IsTrue(good.Succeeded, good.Reason);
         }
 
         // ---------- fail closed on unexpected exceptions ----------

@@ -75,6 +75,7 @@ namespace Match3.Engine.Runtime.LiveOps
         public const string RevokedKey = "RevokedKey";
         public const string KeyEnvironmentMismatch = "KeyEnvironmentMismatch";
         public const string NoSignerForEnvironment = "NoSignerForEnvironment";
+        public const string SignerKeyMismatch = "SignerKeyMismatch";
         public const string VerificationFault = "VerificationFault";
         public const string BadSignature = "BadSignature";
         public const string WrongGame = "WrongGame";
@@ -819,21 +820,29 @@ namespace Match3.Engine.Runtime.LiveOps
 
     /// <summary>Server-side promotion model: Dev -> Staging -> Prod, approvals, signing, release log, rollback.
     /// Each environment has its own signer and key id (per-environment key pinning); this class never sees a private
-    /// key. An environment without a signer cannot be released to (NoSignerForEnvironment).</summary>
+    /// key. An environment without a signer cannot be released to (NoSignerForEnvironment). Before a record enters the
+    /// release log, the signer's key id must be pinned for the target environment in the pipeline's pinned key set
+    /// (UnknownKey / RevokedKey / KeyEnvironmentMismatch otherwise) and its signature must verify against that pinned
+    /// public key (SignerKeyMismatch otherwise, e.g. a signer wired to the wrong environment's or a stale key), so the
+    /// pipeline never logs or ships a release that clients with the same pins would reject.</summary>
     public sealed class ConfigReleasePipeline
     {
         private readonly Dictionary<ConfigEnvironment, ConfigReleaseSigner> _signers = new Dictionary<ConfigEnvironment, ConfigReleaseSigner>();
         private readonly Dictionary<ConfigEnvironment, List<ConfigBundle>> _released = new Dictionary<ConfigEnvironment, List<ConfigBundle>>();
         private readonly Dictionary<ConfigEnvironment, ConfigBundle> _live = new Dictionary<ConfigEnvironment, ConfigBundle>();
         private readonly Dictionary<ConfigEnvironment, long> _sequence = new Dictionary<ConfigEnvironment, long>();
+        private readonly ConfigTrustedKeys _pinnedKeys;
 
         public string GameId { get; }
         public ConfigReleaseLog Log { get; } = new ConfigReleaseLog();
 
         /// <param name="signers">At most one signer per environment; key ids must differ between environments.</param>
-        public ConfigReleasePipeline(string gameId, IEnumerable<ConfigReleaseSigner> signers)
+        /// <param name="pinnedKeys">The pinned verification keys the game build ships with; every signer output is
+        /// verified against them before it is appended to the release log.</param>
+        public ConfigReleasePipeline(string gameId, IEnumerable<ConfigReleaseSigner> signers, ConfigTrustedKeys pinnedKeys)
         {
             if (!GameProfileCatalog.IsKnownId(gameId)) throw new ArgumentException("Unknown game.", nameof(gameId));
+            _pinnedKeys = pinnedKeys ?? throw new ArgumentNullException(nameof(pinnedKeys));
             foreach (var signer in signers ?? throw new ArgumentNullException(nameof(signers)))
             {
                 if (signer == null || _signers.ContainsKey(signer.Environment) ||
@@ -895,11 +904,15 @@ namespace Match3.Engine.Runtime.LiveOps
         {
             if (!_signers.TryGetValue(target, out var signer))
                 return new ConfigOperationResult(ConfigReleaseReasons.NoSignerForEnvironment);
+            var keyWhy = _pinnedKeys.Lookup(signer.KeyId, target, out var pinnedPublicKey);
+            if (keyWhy != null) return new ConfigOperationResult(keyWhy);
             var unsigned = new ConfigReleaseRecord(signer.KeyId, kind, GameId, target, _sequence[target] + 1, bundle.Version,
                 bundle.Sha256, from, author, approvers, economy, anchor.UtcNow, null);
             var signature = signer.Sign(unsigned.SigningPayload());
             if (signature == null || signature.Length != EcdsaP256.SignatureLength)
                 throw new InvalidOperationException("Signer must return a 64-byte ES256 signature.");
+            if (!EcdsaP256.Verify(pinnedPublicKey, unsigned.SigningPayload(), signature))
+                return new ConfigOperationResult(ConfigReleaseReasons.SignerKeyMismatch);
             var record = new ConfigReleaseRecord(signer.KeyId, kind, GameId, target, unsigned.Sequence, bundle.Version, bundle.Sha256,
                 from, author, approvers, economy, anchor.UtcNow, signature);
             var why = Log.Append(record, anchor);

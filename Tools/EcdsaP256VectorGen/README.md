@@ -10,7 +10,7 @@ Offline .NET console tool that produces the static fixture
   using 4 throwaway keys. Each signature is re-verified by .NET before it is written; private keys are discarded.
 - No network access and no downloaded test data (Wycheproof etc. would need owner approval).
 
-Regenerate (from the repository root; needs a .NET 8+ SDK):
+Regenerate (from the repository root; needs a .NET 10 SDK; the project targets `net10.0`):
 
     dotnet run --project Tools/EcdsaP256VectorGen -- Packages/com.match3.engine/Tests/Editor/EcdsaP256InteropVectors.cs
 

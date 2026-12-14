@@ -44,6 +44,7 @@ namespace Match3.Engine.Tests.Editor
         private static readonly Dictionary<ConfigEnvironment, byte[]> SignKey = new Dictionary<ConfigEnvironment, byte[]>();
         private static readonly Dictionary<ConfigEnvironment, byte[]> PinnedKey = new Dictionary<ConfigEnvironment, byte[]>();
         private static readonly byte[] RogueKey;
+        private static readonly byte[] RoguePublic;
 
         static LiveOpsQaMatrixTests()
         {
@@ -53,7 +54,7 @@ namespace Match3.Engine.Tests.Editor
                 SignKey[e] = priv;
                 PinnedKey[e] = pub;
             }
-            EcdsaP256.GenerateKey(out RogueKey, out _);
+            EcdsaP256.GenerateKey(out RogueKey, out RoguePublic);
         }
 
         private static string QaKeyId(ConfigEnvironment e) => "qa-key-" + e.ToString().ToLowerInvariant();
@@ -217,10 +218,15 @@ namespace Match3.Engine.Tests.Editor
         private static TournamentCloseResult Close(TournamentService svc, World w, DateTime at) =>
             svc.Close(Server(at), Flag(w.Game, LiveOpsFeature.TournamentMode), FeatureFlagPolicy.Default, _ => Elig(w.Game), _ => w.Ledger);
 
-        /// <summary>Signs each environment with its own pinned key id; a rogue key signs every environment under those ids.</summary>
-        private static ConfigReleasePipeline Pipeline(string game, byte[] rogueKey = null) =>
-            new ConfigReleasePipeline(game, Envs.Select(e =>
-                new ConfigReleaseSigner(e, QaKeyId(e), payload => EcdsaP256.Sign(rogueKey ?? SignKey[e], payload))));
+        /// <summary>Signs each environment with its own pinned key id. With rogue = true the Prod key id is signed by a
+        /// rogue key on a compromised backend whose own pin set was swapped to the rogue public key (the pipeline's
+        /// signer-output check passes there); clients pin the real key and must reject it.</summary>
+        private static ConfigReleasePipeline Pipeline(string game, bool rogue = false) =>
+            new ConfigReleasePipeline(game,
+                Envs.Select(e => new ConfigReleaseSigner(e, QaKeyId(e),
+                    payload => EcdsaP256.Sign(rogue && e == ConfigEnvironment.Prod ? RogueKey : SignKey[e], payload))),
+                new ConfigTrustedKeys(Envs.Select(e =>
+                    new ConfigTrustedKey(QaKeyId(e), e, rogue && e == ConfigEnvironment.Prod ? RoguePublic : PinnedKey[e]))));
 
         private static ConfigTrustedKeys Pinned() =>
             new ConfigTrustedKeys(Envs.Select(e => new ConfigTrustedKey(QaKeyId(e), e, PinnedKey[e])));
@@ -445,7 +451,7 @@ namespace Match3.Engine.Tests.Editor
             var at = Server(Now.AddMinutes(1));
             var other = GameProfileCatalog.Ids.First(g => g != game);
             var foreign = ToProd(Pipeline(other), LiveOpsOperationsTests.Bundle(2, game: other), Now);
-            var rogue = ToProd(Pipeline(game, RogueKey), LiveOpsOperationsTests.Bundle(2, coins: "120", game: game), Now);
+            var rogue = ToProd(Pipeline(game, rogue: true), LiveOpsOperationsTests.Bundle(2, coins: "120", game: game), Now);
             var staging = Pipeline(game);
             staging.Promote(op2.BundleText, ConfigEnvironment.Dev, "author-1", null, at);
             var stagingOp = staging.Promote(op2.BundleText, ConfigEnvironment.Staging, "author-1", null, at);
