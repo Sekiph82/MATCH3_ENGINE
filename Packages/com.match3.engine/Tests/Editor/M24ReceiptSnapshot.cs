@@ -11,7 +11,8 @@ namespace Match3.Engine.Tests.Editor
     // describe those writes instead of the checkout that was compiled. Observed with Unity 6000.6.5f1 (evidence in the
     // ENG-M24-006 TASKS note):
     //   - ProjectSettings/ProjectSettings.asset is re-serialized by the editor in every batch run, even a run of only
-    //     this fixture (the tracked file lacks the trailing spaces Unity writes); in the full suite the write landed when
+    //     this fixture (the tracked file lacks the trailing spaces Unity writes, and Unity expands the collapsed
+    //     m_BuildTargetPlatformIcons slots); in the full suite the write landed when
     //     the existing NeutralSignedNativeBundleEditorTests (BuildPipeline.BuildAssetBundles) started;
     //   - the existing NeutralOfficialAddressablesEditModeTests (ENG-M11-008; AssetDatabase.SaveAssets and
     //     AddressableAssetSettings.BuildPlayerContent) writes four tracked Assets/AddressableAssetsData files.
