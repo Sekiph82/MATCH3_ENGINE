@@ -633,6 +633,50 @@ namespace Match3.Engine.Demo.Tests
             Assert.AreEqual(ModePhase.Running, ModeSession.Start(both, Endless(), 7, Start, Sdk(Endless()),
                 Flag(GameModeKind.Endless), FeatureFlagPolicy.Default).Phase);
         }
+
+        [Test]
+        public void OneTitle_WithBothModes_KeepsRecordsAndDailyRewardCapsSeparatePerMode()
+        {
+            var both = Profile(Game, "timed", "endless");
+            ModeRunResult Run(ModeTemplate t, uint seed, long stepMs, int maxSwaps)
+            {
+                var s = ModeSession.Start(both, t, seed, Start, Sdk(t), Flag(t.Kind), FeatureFlagPolicy.Default);
+                Play(s, Start, stepMs, maxSwaps);
+                return s.Result();
+            }
+
+            var ta = TimeAttack();
+            var en = ModeTemplate.FromJson(Json("endless.cap", "endless", 6, 6, 4, 0, 0, 0, 1, 7, 0));
+            var taRun = Run(ta, 12345, 1500, 1000);
+            var enRun = Run(en, 777, 800, 50);
+            Assert.AreEqual(GameModeKind.TimeAttack, taRun.Kind);
+            Assert.AreEqual(GameModeKind.Endless, enRun.Kind);
+
+            var book = new ModeRecordBook(Game);
+            Assert.IsTrue(book.Submit(taRun));
+            Assert.IsTrue(book.Submit(enRun));
+            Assert.AreEqual(taRun.Score, book.Get(GameModeKind.TimeAttack, "ta.sprint60").BestScore);
+            Assert.AreEqual(enRun.Score, book.Get(GameModeKind.Endless, "endless.cap").BestScore);
+            Assert.AreEqual(1, book.Get(GameModeKind.TimeAttack, "ta.sprint60").Runs);
+            Assert.AreEqual(1, book.Get(GameModeKind.Endless, "endless.cap").Runs);
+
+            // Exhaust the Time Attack day cap; Endless on the same title and day is unaffected.
+            var issuer = new ModeRewardIssuer(new RewardLedger(Game, "player-both"));
+            var day = new DateTime(2026, 11, 11, 10, 0, 0, DateTimeKind.Utc);
+            Assert.AreEqual(ModeRewardStatus.Granted, issuer.Issue(taRun, ta, TrustedUtcAnchor.Server(day)).Status);
+            Assert.AreEqual(ModeRewardStatus.Granted,
+                issuer.Issue(Run(ta, 22222, 1500, 1000), ta, TrustedUtcAnchor.Server(day.AddHours(1))).Status);
+            Assert.AreEqual(ModeRewardStatus.DailyCapReached,
+                issuer.Issue(Run(ta, 33333, 1500, 1000), ta, TrustedUtcAnchor.Server(day.AddHours(2))).Status);
+            Assert.AreEqual(40L, issuer.GrantedOn(GameModeKind.TimeAttack, day));
+            Assert.AreEqual(0L, issuer.GrantedOn(GameModeKind.Endless, day));
+
+            var enOutcome = issuer.Issue(enRun, en, TrustedUtcAnchor.Server(day.AddHours(3)));
+            Assert.AreNotEqual(ModeRewardStatus.DailyCapReached, enOutcome.Status, "Endless has its own day cap");
+            Assert.AreNotEqual(ModeRewardStatus.Rejected, enOutcome.Status, enOutcome.Reason);
+            Assert.AreEqual(enOutcome.Grants.Sum(g => g.Amounts.Values.Sum()), issuer.GrantedOn(GameModeKind.Endless, day));
+            Assert.AreEqual(40L, issuer.GrantedOn(GameModeKind.TimeAttack, day), "Endless grants do not count against Time Attack");
+        }
     }
 
     internal static class ModeTestExtensions
