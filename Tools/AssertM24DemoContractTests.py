@@ -73,11 +73,11 @@ DIGESTS = {
         ("09ccf810c83febda22a1f9676ac49c645b4d6b41cf0eb3179ac7c0ea2cf88d3e",
          "09ccf810c83febda22a1f9676ac49c645b4d6b41cf0eb3179ac7c0ea2cf88d3e"),
     "M24_009_03_OneToThreeStarsFirstClearAndUnlock":
-        ("e211c82060384d545e6d0982ebb5c81432bbd67cd7e58f14de4b43662cfd035f",
-         "e211c82060384d545e6d0982ebb5c81432bbd67cd7e58f14de4b43662cfd035f"),
+        ("4b3320aad84737c65dc91a88270564a0d48340f8feeecfd13922570b686a386f",
+         "4b3320aad84737c65dc91a88270564a0d48340f8feeecfd13922570b686a386f"),
     "M24_009_04_TasksDailyAndEconomyGrantExactlyOnce":
-        ("586c8f4ec0e700f627556c3ed433b613de9c241c5d90376c4d75f5422902d017",
-         "586c8f4ec0e700f627556c3ed433b613de9c241c5d90376c4d75f5422902d017"),
+        ("79126fab4d9d85a991c731e33f06207a119c26115788885dc9cb673b91a28e94",
+         "79126fab4d9d85a991c731e33f06207a119c26115788885dc9cb673b91a28e94"),
     "M24_009_05_DemoFlowNeedsNoAdsOrIapAndPacksCarryNoMonetization":
         ("1b22fe01fdccb140b3713cd563b98d65cc68db9239e1205583bed9d70072f219",
          "805a407940c569697d470975cd7733833bf2b611080b1c55f13714e38b78f81f"),
@@ -88,9 +88,9 @@ DIGESTS = {
 _FLOW = "routes=22,levels=6,illegal_refused=7,route_replay=noop,route_rebind=refused,nav_checks_unlock=false"
 _PACK = ("accepted=8,digest_verified=8,foreign_game=GameMismatch,tamper=DigestMismatch,applied_on_reject=0,"
          "replay=Unchanged,chapter_field=UnknownPayloadField")
-_STARS = ("stars=0/1/1/2/3,first_clear_once=true,record_only_improves=true,star_gate=2,refused=4,"
+_STARS = ("stars=0_1_1_2_3,first_clear_once=true,record_only_improves=true,star_gate=2,refused=4,"
           "unlock_cascade_when_required_stars_0=true")
-_TASKS = "tasks_claimed=3,task_replay=noop,daily_streak=1/2/reset,coins=630,double_grant=0,refused=7"
+_TASKS = "tasks_claimed=3,task_replay=noop,daily_streak=1_2_reset,coins=630,double_grant=0,refused=7"
 _E2E = "levels_cleared=6,stars=13,retries=1,coins=630,deterministic=true,ads_iap_steps=0"
 # case -> (non-Wonder_Pop invariants, Wonder_Pop invariants): the fixture's own assertions in one auditable line.
 INVARIANTS = {

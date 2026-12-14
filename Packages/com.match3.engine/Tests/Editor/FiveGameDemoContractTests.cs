@@ -56,9 +56,9 @@ namespace Match3.Engine.Tests.Editor
             public static readonly string[] Flow =
                 { "09ccf810c83febda22a1f9676ac49c645b4d6b41cf0eb3179ac7c0ea2cf88d3e", "09ccf810c83febda22a1f9676ac49c645b4d6b41cf0eb3179ac7c0ea2cf88d3e" };
             public static readonly string[] Stars =
-                { "e211c82060384d545e6d0982ebb5c81432bbd67cd7e58f14de4b43662cfd035f", "e211c82060384d545e6d0982ebb5c81432bbd67cd7e58f14de4b43662cfd035f" };
+                { "4b3320aad84737c65dc91a88270564a0d48340f8feeecfd13922570b686a386f", "4b3320aad84737c65dc91a88270564a0d48340f8feeecfd13922570b686a386f" };
             public static readonly string[] TasksDailyEconomy =
-                { "586c8f4ec0e700f627556c3ed433b613de9c241c5d90376c4d75f5422902d017", "586c8f4ec0e700f627556c3ed433b613de9c241c5d90376c4d75f5422902d017" };
+                { "79126fab4d9d85a991c731e33f06207a119c26115788885dc9cb673b91a28e94", "79126fab4d9d85a991c731e33f06207a119c26115788885dc9cb673b91a28e94" };
             public static readonly string[] AdsIapIsolation =
                 { "1b22fe01fdccb140b3713cd563b98d65cc68db9239e1205583bed9d70072f219", "805a407940c569697d470975cd7733833bf2b611080b1c55f13714e38b78f81f" };
             public static readonly string[] EndToEnd =
@@ -336,7 +336,7 @@ namespace Match3.Engine.Tests.Editor
             Log(log, "unlock", unlockSteps);
             Log(log, "refusals", refusals);
             Finish("M24_009_03_OneToThreeStarsFirstClearAndUnlock", game, log, Pick(Golden.Stars, game),
-                "stars=0/1/1/2/3,first_clear_once=true,record_only_improves=true,star_gate=" + StarGate + ",refused=4,unlock_cascade_when_required_stars_0=true");
+                "stars=0_1_1_2_3,first_clear_once=true,record_only_improves=true,star_gate=" + StarGate + ",refused=4,unlock_cascade_when_required_stars_0=true");
         }
 
         // ---------------- 04: tasks, daily reward, soft economy ----------------
@@ -399,7 +399,7 @@ namespace Match3.Engine.Tests.Editor
                 .Select(x => x.SourceId + ":" + x.Kind + ":" + x.ResourceId + ":" + x.Amount));
             Log(log, "refusals", refusals);
             Finish("M24_009_04_TasksDailyAndEconomyGrantExactlyOnce", game, log, Pick(Golden.TasksDailyEconomy, game),
-                "tasks_claimed=3,task_replay=noop,daily_streak=1/2/reset,coins=" + coins + ",double_grant=0,refused=7");
+                "tasks_claimed=3,task_replay=noop,daily_streak=1_2_reset,coins=" + coins + ",double_grant=0,refused=7");
         }
 
         // ---------------- 05: ads and IAP isolation ----------------
