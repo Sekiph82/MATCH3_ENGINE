@@ -24,8 +24,12 @@ namespace Match3.Engine.Tests.Editor
     //   AccountLinkGate/LinkAuditLog, restore through ProgressSaveState.TryParse + RewardLedger.FromSnapshot) -> sync
     //   conflict (ProgressMergeGate.TryAutoMerge: merged, or ManualRequired with nothing applied) -> export and deletion
     //   (M17-008 DeletionFlowGate/DeletionAuditLog, DataExportRetentionGate/DataRetentionLog).
-    // The "cloud" is an in-memory stand-in (Server below) that only stores canonical documents and calls the same runtime
-    // types; there is no network, no backend and no SDK. The shipped CloudSavePolicy.Default keeps cloud write disabled;
+    // TEST-SIDE stand-ins, not engine runtime: the cloud store (Server), the deletion executor (Delete), the queued diff
+    // payloads (OfflineEntry carries no payload), diff application (ApplyDiff), the sync commit and revision bookkeeping
+    // (Server.Sync) and the entitlement classification of a diff (SaveDiff.Entitlement). The engine has no runtime deletion
+    // executor and no persistence; "no remnants" means this test's own purge, read back through the runtime stores'
+    // Count/HasEntry/TryGet/IsRecorded. Those stores only offer all-or-nothing Clear() (case 07). There is no network, no
+    // backend and no SDK. The shipped CloudSavePolicy.Default keeps cloud write disabled;
     // the chain uses a test-only provisioned CloudSavePolicy and records the shipped refusal. No runtime policy value is
     // changed. Store restore and the authoritative premium balance are excluded (monetization-adjacent, on hold): premium,
     // iap and ad_ssv grants are only shown to stay ManualRequired (PremiumReconciliationOnHold) and to be refused by the
