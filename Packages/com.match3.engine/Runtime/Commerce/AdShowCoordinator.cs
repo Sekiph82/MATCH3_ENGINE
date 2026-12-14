@@ -128,7 +128,15 @@ namespace Match3.Engine.Runtime.Commerce
                 return false;
 
             var priorState = lifecycle.State;
-            bool added = !_tracked.ContainsKey(lifecycle);
+            bool added = !_tracked.TryGetValue(lifecycle, out var existing);
+            if (!added && StartsNewCycle(existing, priorState))
+            {
+                // A new ad cycle on a still-tracked lifecycle starts fresh BEFORE the provider call, so a show that the
+                // game triggers synchronously from inside RequestRewardedAd (e.g. an OnStateChanged handler on Ready)
+                // keeps its ShowInvoked flag. The key is still tracked here, so this replaces the entry and never
+                // re-inserts a released lifecycle.
+                _tracked[lifecycle] = new Tracked();
+            }
             if (added)
             {
                 _tracked.Add(lifecycle, new Tracked());
@@ -157,15 +165,9 @@ namespace Match3.Engine.Runtime.Commerce
                     Release(lifecycle);
                 throw;
             }
-            // A repeat request for an ad that is loading, loaded or handed to the SDK (lenient adapter no-op) keeps its
-            // tracking (incl. ShowInvoked); only a real restart from a terminal state starts fresh. A repeat request
-            // while still Uninitialized keeps the original load deadline (repeat taps never extend it).
-            // Re-entrancy: the provider may have ended the session synchronously (e.g. no-fill -> Failed ->
-            // OnStateChanged -> OnAdSessionEnded), which already released the lifecycle and possibly resumed gameplay.
-            // Only reset an entry that is STILL tracked; never re-insert a released lifecycle (that would track it
-            // without a Suspend and make the next ad skip Suspend).
-            if (!added && IsTerminal(priorState) && _tracked.ContainsKey(lifecycle))
-                _tracked[lifecycle] = new Tracked();
+            // Nothing is written to _tracked after the provider call: the provider may have ended the session
+            // synchronously (e.g. no-fill -> Failed -> OnStateChanged -> OnAdSessionEnded), which already released the
+            // lifecycle and possibly resumed gameplay; re-inserting it would track it without a Suspend.
             return true;
         }
 
@@ -286,6 +288,18 @@ namespace Match3.Engine.Runtime.Commerce
             if (state == RewardedAdState.Ready) return elapsed >= _readyTimeoutMs;
             return false;
         }
+
+        // A repeat request on a tracked lifecycle starts a NEW ad cycle (fresh tracking) when:
+        // - the lifecycle is terminal now (restart after Completed/Skipped/Failed without OnAdSessionEnded), or
+        // - the last state Tick observed was terminal and the game has since Reset() it, or
+        // - ShowInvoked is stale: a show was handed to the SDK earlier but the lifecycle is no longer Ready/Showing,
+        //   so that show cycle is over (otherwise TryShowLoadedRewardedAd would refuse and backgrounding would treat
+        //   the new ad as SDK-owned until the ready timeout).
+        // A repeat tap while still Uninitialized/Loading/Ready in the same cycle keeps its tracking and deadline.
+        private static bool StartsNewCycle(Tracked tracked, RewardedAdState priorState) =>
+            IsTerminal(priorState) ||
+            (tracked.Observed && IsTerminal(tracked.ObservedState)) ||
+            (tracked.ShowInvoked && priorState != RewardedAdState.Ready && priorState != RewardedAdState.Showing);
 
         private static bool IsTerminal(RewardedAdState state) =>
             state == RewardedAdState.Completed || state == RewardedAdState.Skipped || state == RewardedAdState.Failed;

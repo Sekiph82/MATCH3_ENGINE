@@ -949,6 +949,143 @@ namespace Match3.Engine.Tests.Editor
             Assert.That(suspension.IsSuspended, Is.False);
         }
 
+        // ---------- new ad cycle on a still-tracked lifecycle (QA edge cases on 6d6cf5f) ----------
+
+        [Test]
+        public void ResetAfterTerminal_ThenTapAgain_WithoutSessionEnd_StaleShowIsCleared()
+        {
+            // Cycle 1 shows and completes; the game never calls OnAdSessionEnded but Reset()s the lifecycle and taps
+            // again. The stale ShowInvoked from cycle 1 must not block the new show or make the new, unshown ad look
+            // SDK-owned on backgrounding.
+            RewardedAdLifecycle CompletedThenReset(AdShowCoordinator c)
+            {
+                var lc = new RewardedAdLifecycle();
+                Assert.That(c.TryShowRewardedAd(EnabledPlacement(), lc, AdConsentStatus.Granted, false), Is.True);
+                Assert.That(c.TryShowLoadedRewardedAd(EnabledPlacement(), lc, AdConsentStatus.Granted, false), Is.True);
+                lc.NotifyShow();
+                lc.NotifyCompleted();
+                lc.Reset();
+                Assert.That(lc.State, Is.EqualTo(RewardedAdState.Uninitialized));
+                Assert.That(c.IsTracking(lc), Is.True, "session never ended");
+                Assert.That(c.TryShowRewardedAd(EnabledPlacement(), lc, AdConsentStatus.Granted, false), Is.True, "tap again");
+                Assert.That(lc.State, Is.EqualTo(RewardedAdState.Ready));
+                return lc;
+            }
+
+            // Backgrounding before the new ad is shown releases it (not SDK-owned).
+            var suspension = new CountingSuspension();
+            var coordinator = new AdShowCoordinator(new DeferredShowProvider(), suspension);
+            var lifecycle = CompletedThenReset(coordinator);
+            coordinator.OnApplicationPaused(true);
+            Assert.That(coordinator.IsTracking(lifecycle), Is.False, "unshown new ad released on backgrounding");
+            Assert.That(suspension.ResumeCalls, Is.EqualTo(1));
+            Assert.That(suspension.IsSuspended, Is.False);
+
+            // The new ad can be shown exactly once.
+            var suspension2 = new CountingSuspension();
+            var coordinator2 = new AdShowCoordinator(new DeferredShowProvider(), suspension2);
+            var lifecycle2 = CompletedThenReset(coordinator2);
+            Assert.That(coordinator2.TryShowLoadedRewardedAd(EnabledPlacement(), lifecycle2, AdConsentStatus.Granted, false), Is.True, "new ad shows");
+            Assert.That(coordinator2.TryShowLoadedRewardedAd(EnabledPlacement(), lifecycle2, AdConsentStatus.Granted, false), Is.False, "once");
+            coordinator2.OnApplicationPaused(true);
+            Assert.That(coordinator2.IsTracking(lifecycle2), Is.True, "handed to the SDK: stays suspended");
+            Assert.That(suspension2.ResumeCalls, Is.EqualTo(0));
+            Assert.That(suspension2.SuspendCalls, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void RestartFromTerminal_SyncShowInsideRequest_KeepsShowTracking()
+        {
+            // Cycle 1 fails (no fill) and the session is not ended. On the retry the SDK loads synchronously and the
+            // game's Ready handler shows the ad from INSIDE RequestRewardedAd. That show must stay tracked.
+            var suspension = new CountingSuspension();
+            var provider = new FailsFirstThenLoadsProvider();
+            var coordinator = new AdShowCoordinator(provider, suspension);
+            var lifecycle = new RewardedAdLifecycle();
+            Assert.That(coordinator.TryShowRewardedAd(EnabledPlacement(), lifecycle, AdConsentStatus.Granted, false), Is.True);
+            Assert.That(lifecycle.State, Is.EqualTo(RewardedAdState.Failed));
+            Assert.That(coordinator.IsTracking(lifecycle), Is.True);
+
+            bool? syncShow = null;
+            lifecycle.OnStateChanged += (from, to) =>
+            {
+                if (to == RewardedAdState.Ready)
+                    syncShow = coordinator.TryShowLoadedRewardedAd(EnabledPlacement(), lifecycle, AdConsentStatus.Granted, false);
+            };
+            Assert.That(coordinator.TryShowRewardedAd(EnabledPlacement(), lifecycle, AdConsentStatus.Granted, false), Is.True);
+            Assert.That(syncShow, Is.True, "show from inside the request is allowed");
+            Assert.That(provider.ShowCalls, Is.EqualTo(1));
+            Assert.That(lifecycle.State, Is.EqualTo(RewardedAdState.Ready));
+
+            // Not shown twice, and the SDK-owned ad keeps gameplay suspended on backgrounding.
+            Assert.That(coordinator.TryShowLoadedRewardedAd(EnabledPlacement(), lifecycle, AdConsentStatus.Granted, false), Is.False);
+            Assert.That(provider.ShowCalls, Is.EqualTo(1));
+            coordinator.OnApplicationPaused(true);
+            Assert.That(coordinator.IsTracking(lifecycle), Is.True);
+            Assert.That(suspension.ResumeCalls, Is.EqualTo(0));
+            Assert.That(suspension.SuspendCalls, Is.EqualTo(1));
+
+            lifecycle.NotifyShow();
+            lifecycle.NotifyCompleted();
+            coordinator.OnAdSessionEnded(lifecycle);
+            Assert.That(suspension.ResumeCalls, Is.EqualTo(1));
+            Assert.That(suspension.IsSuspended, Is.False);
+        }
+
+        [Test]
+        public void RepeatTap_WhileLoading_InSameCycle_KeepsTheOriginalLoadDeadline()
+        {
+            var suspension = new CountingSuspension();
+            var coordinator = new AdShowCoordinator(new LoadingOnlyOnceProvider(), suspension, loadTimeoutMs: 1000, readyTimeoutMs: 5000);
+            var lifecycle = new RewardedAdLifecycle();
+            Assert.That(coordinator.TryShowRewardedAd(EnabledPlacement(), lifecycle, AdConsentStatus.Granted, false), Is.True);
+            coordinator.Tick(100); // Loading deadline = 1100
+            Assert.That(coordinator.TryShowRewardedAd(EnabledPlacement(), lifecycle, AdConsentStatus.Granted, false), Is.True, "repeat tap");
+            coordinator.Tick(1099);
+            Assert.That(coordinator.IsTracking(lifecycle), Is.True);
+            coordinator.Tick(1100);
+            Assert.That(coordinator.IsTracking(lifecycle), Is.False);
+            Assert.That(lifecycle.State, Is.EqualTo(RewardedAdState.Failed));
+            Assert.That(suspension.ResumeCalls, Is.EqualTo(1));
+        }
+
+        // First request fails synchronously (no fill); later requests load synchronously. Show is deferred.
+        private sealed class FailsFirstThenLoadsProvider : IAdMediationProvider
+        {
+            private int _requests;
+            public int ShowCalls { get; private set; }
+            public string ProviderId => "FailsFirstThenLoads";
+            public bool IsAvailable => true;
+            public void Initialize(string gameId) { }
+
+            public void RequestRewardedAd(string placementId, RewardedAdLifecycle lifecycle)
+            {
+                lifecycle.RequestLoad();
+                if (++_requests == 1)
+                    lifecycle.NotifyFailed("no fill");
+                else
+                    lifecycle.NotifyReady();
+            }
+
+            public void ShowRewardedAd(string placementId, RewardedAdLifecycle lifecycle) => ShowCalls++;
+        }
+
+        // Starts loading on the first request; no-ops a request for an ad that is already loading.
+        private sealed class LoadingOnlyOnceProvider : IAdMediationProvider
+        {
+            public string ProviderId => "LoadingOnlyOnce";
+            public bool IsAvailable => true;
+            public void Initialize(string gameId) { }
+
+            public void RequestRewardedAd(string placementId, RewardedAdLifecycle lifecycle)
+            {
+                if (lifecycle.State == RewardedAdState.Uninitialized || lifecycle.State == RewardedAdState.Failed)
+                    lifecycle.RequestLoad();
+            }
+
+            public void ShowRewardedAd(string placementId, RewardedAdLifecycle lifecycle) { }
+        }
+
         // Available adapter whose first request no-ops (lifecycle stays Uninitialized) and whose later requests fail
         // synchronously with no fill.
         private sealed class FailsFromSecondRequestProvider : IAdMediationProvider
