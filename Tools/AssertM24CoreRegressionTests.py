@@ -5,14 +5,25 @@ usage: AssertM24CoreRegressionTests.py --expected-sha <40-hex sha> --repo <git c
        <nunit-xml> [<nunit-xml> ...]
 
 Exits non-zero unless every named case ran and passed exactly once for every real game profile, every case
-carries a well-formed M24R3 receipt naming exactly the expected 40-hex source SHA, the pinned engine API version and
-the pinned SDK, a clean working tree (tree=clean; the only excused edits are Unity's own rewrites of the named
-UNITY_GENERATED_FILES), a compile-settings hash (defs=, the scriptingDefineSymbols and additionalCompilerArguments
-sections of ProjectSettings.asset) and a source hash (src=, every .cs/.asmdef/.asmref/.rsp under Assets/ and Packages/,
-Packages/manifest.json and those settings sections) equal to the hashes recomputed from the expected commit in --repo,
-and each mechanic's golden digest is identical across all five profiles. Skipped, Inconclusive, missing,
-duplicated, unexpected or failed cases are all failures. A PASS here is a builder-run check only; ENG-M24-001
-acceptance still needs a release-candidate rerun and independent QA.
+carries a well-formed M24R4 receipt naming exactly the expected 40-hex source SHA, the pinned engine API version and
+the pinned SDK, a clean working tree (tree=clean, why=none), a compile-settings hash (defs=) and a source hash (src=)
+equal to the hashes recomputed from the expected commit in --repo, and each mechanic's golden digest is identical across
+all five profiles. Skipped, Inconclusive, missing, duplicated, unexpected or failed cases are all failures.
+
+tree=clean means: `git status --porcelain` lists nothing but untracked ServerData/ (repo root) and an unstaged
+modification of ProjectSettings/ProjectAuditorSettings.asset (the only file Unity rewrites before the tests run; listed
+in gen=); no git-ignored file exists under Assets/ and no git-ignored code file under Packages/; and no index entry is
+marked skip-worktree or assume-unchanged. why= names the checks that fired (status, ignored, flags).
+defs= hashes the compile-affecting ProjectSettings.asset sections (COMPILE_SETTINGS_KEYS); src= hashes every
+.cs/.asmdef/.asmref/.rsp under Assets/ and Packages/ (tracked, untracked or ignored), Packages/manifest.json and those
+sections. All are CRLF normalized.
+
+RUN PRECONDITION: Unity rewrites the Assets/AddressableAssetsData/* files and ProjectSettings/ProjectSettings.asset
+later in a batch run. Restore them before EVERY Unity run, e.g.
+  git checkout -- Assets/AddressableAssetsData ProjectSettings
+or the next run's receipts report tree=dirty (why=status) and this check fails closed.
+
+A PASS here is a builder-run check only; ENG-M24-001 acceptance still needs a release-candidate rerun and independent QA.
 """
 import argparse
 import hashlib
@@ -39,20 +50,16 @@ ENGINE_API = "1.0.0"
 SOURCE_DIRS = ("Assets", "Packages")
 CODE_EXTENSIONS = (".cs", ".asmdef", ".asmref", ".rsp")
 SETTINGS_FILE = "ProjectSettings/ProjectSettings.asset"
-COMPILE_SETTINGS_KEYS = ("scriptingDefineSymbols", "additionalCompilerArguments")
-# Must equal SourceInfo.UnityGeneratedFiles in the fixture: the only tracked files Unity rewrites during a batch run.
-UNITY_GENERATED_FILES = frozenset((
-    "Assets/AddressableAssetsData/AddressableAssetSettings.asset",
-    "Assets/AddressableAssetsData/AssetGroups/M11_Official_Neutral_Native_QA.asset",
-    "Assets/AddressableAssetsData/AssetGroups/Schemas/M11_Official_Neutral_Native_QA_BundledAssetGroupSchema.asset",
-    "Assets/AddressableAssetsData/Windows/addressables_content_state.bin",
-    "ProjectSettings/ProjectAuditorSettings.asset",
-    "ProjectSettings/ProjectSettings.asset",
-))
+COMPILE_SETTINGS_KEYS = ("scriptingDefineSymbols", "additionalCompilerArguments", "allowUnsafeCode", "apiCompatibilityLevel",
+                         "apiCompatibilityLevelPerPlatform", "editorAssembliesCompatibilityLevel",
+                         "useDeterministicCompilation", "suppressCommonWarnings", "scriptingRuntimeVersion")
+# Must equal SourceInfo.UnityGeneratedFiles in the fixture: the only tracked file Unity rewrites before the tests run.
+UNITY_GENERATED_FILES = frozenset(("ProjectSettings/ProjectAuditorSettings.asset",))
 NAME = re.compile(r"^" + re.escape(FIXTURE) + r'\.(M24_001_\d\d_\w+)(?:\("([^"]*)"\))?$')
 RECEIPT = re.compile(
-    r"M24R3\|case=(?P<case>[\w]+)\|profile=(?P<profile>[\w]+)\|engineApi=(?P<api>\d+\.\d+\.\d+)"
+    r"M24R4\|case=(?P<case>[\w]+)\|profile=(?P<profile>[\w]+)\|engineApi=(?P<api>\d+\.\d+\.\d+)"
     r"\|sdk=(?P<sdk>[\w@.\-]+)\|sha=(?P<sha>[0-9a-f]{40}|UNKNOWN)\|tree=(?P<tree>clean|dirty|UNKNOWN)"
+    r"\|why=(?P<why>none|UNKNOWN|(?:status|ignored|flags)(?:,(?:status|ignored|flags))*)"
     r"\|gen=(?P<gen>none|UNKNOWN|[\w./\-]+(?:,[\w./\-]+)*)\|defs=(?P<defs>[0-9a-f]{64}|UNKNOWN)"
     r"\|src=(?P<src>[0-9a-f]{64}|UNKNOWN)\|seeds=(?P<seeds>[\d,\-]+)"
     r"\|digest=(?P<digest>[0-9a-f]{64})")
@@ -121,7 +128,7 @@ def receipts_of(case):
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--expected-sha", required=True)
     ap.add_argument("--repo", required=True, help="git checkout containing the expected commit")
     ap.add_argument("--expected-engine-api", default=ENGINE_API)
@@ -187,8 +194,8 @@ def main():
             errors.append("source SHA %s in %s(%s) does not match expected %s" % (sha, key[0], key[1], expected_sha))
         if r.group("api") != ENGINE_API:
             errors.append("engine API %s in %s(%s) is not the pinned %s" % (r.group("api"), key[0], key[1], ENGINE_API))
-        if r.group("tree") != "clean":
-            errors.append("working tree was %s when %s(%s) ran" % (r.group("tree"), key[0], key[1]))
+        if r.group("tree") != "clean" or r.group("why") != "none":
+            errors.append("working tree was %s (why=%s) when %s(%s) ran" % (r.group("tree"), r.group("why"), key[0], key[1]))
         if r.group("src") != expected_src:
             errors.append("source hash %s in %s(%s) differs from expected commit's %s"
                           % (r.group("src"), key[0], key[1], expected_src))

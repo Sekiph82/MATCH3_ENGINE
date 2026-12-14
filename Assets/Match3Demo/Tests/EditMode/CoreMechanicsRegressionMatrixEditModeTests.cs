@@ -22,11 +22,12 @@ namespace Match3.Engine.Demo.Tests
     //
     // Each passing case ends with Assert.Pass(receipt). Tools/AssertM24CoreRegressionTests.py reads those receipts from
     // the NUnit XML and fails closed on a missing, skipped, inconclusive, duplicated or failed case, a missing profile,
-    // a profile-dependent digest, a source SHA other than the expected one, a dirty tree (only Unity's rewrites of the
-    // named SourceInfo.UnityGeneratedFiles are excused), or compile settings/sources that differ from the expected commit.
+    // a profile-dependent digest, a source SHA other than the expected one, a dirty tree (only Unity's rewrite of the
+    // named SourceInfo.UnityGeneratedFiles is excused; why= says which check fired), or compile settings/sources that
+    // differ from the expected commit.
     public sealed class CoreMechanicsRegressionMatrixEditModeTests
     {
-        public const string ReceiptSchema = "M24R3";
+        public const string ReceiptSchema = "M24R4";
         private const int N = 7;
 
         // Golden digests (ENG-M24-001; 02/05/07/08 re-pinned by the hardening round because their logs gained new fields).
@@ -834,7 +835,7 @@ namespace Match3.Engine.Demo.Tests
         {
             var receipt = string.Join("|", ReceiptSchema, "case=" + caseName, "profile=" + profileId,
                 "engineApi=" + EngineCompatibility.Api, "sdk=" + AlternativeModesEditModeTests.SdkPin,
-                "sha=" + SourceInfo.HeadSha(), "tree=" + SourceInfo.Tree.Value.State,
+                "sha=" + SourceInfo.HeadSha(), "tree=" + SourceInfo.Tree.Value.State, "why=" + SourceInfo.Tree.Value.Why,
                 "gen=" + SourceInfo.Tree.Value.UnityGenerated, "defs=" + SourceInfo.Tree.Value.SettingsHash,
                 "src=" + SourceInfo.Tree.Value.SourceHash,
                 "seeds=" + seeds, "digest=" + digest);
@@ -905,6 +906,7 @@ namespace Match3.Engine.Demo.Tests
             public sealed class TreeInfo
             {
                 public string State = "UNKNOWN";
+                public string Why = "UNKNOWN";
                 public string UnityGenerated = "UNKNOWN";
                 public string SettingsHash = "UNKNOWN";
                 public string SourceHash = "UNKNOWN";
@@ -912,26 +914,27 @@ namespace Match3.Engine.Demo.Tests
 
             public static readonly Lazy<TreeInfo> Tree = new Lazy<TreeInfo>(ReadTree);
 
-            /// <summary>The only tracked files Unity 6000.6.5f1 rewrites in this project during a batch EditMode run. Each is
-            /// excused (and listed in gen=) only as an unstaged modification; anything else changed is tree=dirty. The
-            /// compile-relevant part of ProjectSettings.asset is not excused: it is hashed into defs= and src=.</summary>
-            public static readonly string[] UnityGeneratedFiles =
-            {
-                "Assets/AddressableAssetsData/AddressableAssetSettings.asset",
-                "Assets/AddressableAssetsData/AssetGroups/M11_Official_Neutral_Native_QA.asset",
-                "Assets/AddressableAssetsData/AssetGroups/Schemas/M11_Official_Neutral_Native_QA_BundledAssetGroupSchema.asset",
-                "Assets/AddressableAssetsData/Windows/addressables_content_state.bin",
-                "ProjectSettings/ProjectAuditorSettings.asset",
-                "ProjectSettings/ProjectSettings.asset",
-            };
+            /// <summary>The only tracked file Unity 6000.6.5f1 has been observed to rewrite in this project before the
+            /// EditMode tests run (Unity rewrites AddressableAssetsData/* and ProjectSettings.asset later in the run, so run
+            /// scripts must restore those before every run). It is excused (and listed in gen=) only as an unstaged
+            /// modification; any other change is tree=dirty.</summary>
+            public static readonly string[] UnityGeneratedFiles = { "ProjectSettings/ProjectAuditorSettings.asset" };
 
-            /// <summary>ProjectSettings.asset sections that change how the C# sources compile.</summary>
-            public static readonly string[] CompileSettingsKeys = { "scriptingDefineSymbols", "additionalCompilerArguments" };
+            /// <summary>ProjectSettings.asset sections that change how the C# sources compile (hashed into defs= and src=,
+            /// as defence in depth: ProjectSettings.asset itself is not excused from the clean-tree check).</summary>
+            public static readonly string[] CompileSettingsKeys =
+            {
+                "scriptingDefineSymbols", "additionalCompilerArguments", "allowUnsafeCode", "apiCompatibilityLevel",
+                "apiCompatibilityLevelPerPlatform", "editorAssembliesCompatibilityLevel", "useDeterministicCompilation",
+                "suppressCommonWarnings", "scriptingRuntimeVersion",
+            };
 
             private static readonly string[] CodeExtensions = { ".cs", ".asmdef", ".asmref", ".rsp" };
 
             /// <summary>tree=clean only if `git status --porcelain` lists nothing except untracked ServerData/ and unstaged
-            /// modifications of the named UnityGeneratedFiles, and no git-ignored code file exists under Assets/ or Packages/.
+            /// modifications of the named UnityGeneratedFiles (why=status otherwise), no git-ignored file of any kind exists
+            /// under Assets/ and no git-ignored code file under Packages/ (why=ignored), and no index entry is marked
+            /// skip-worktree or assume-unchanged (why=flags), since those hide edits from `git status`.
             /// src= hashes every working-tree .cs/.asmdef/.asmref/.rsp file under Assets/ and Packages/ (tracked, untracked
             /// or ignored), Packages/manifest.json and the compile settings sections of ProjectSettings.asset (CRLF
             /// normalized); defs= hashes just those settings sections. The assert script recomputes both from the expected
@@ -946,7 +949,9 @@ namespace Match3.Engine.Demo.Tests
                     info.SourceHash = SourceHash(root, out info.SettingsHash);
                     var status = RunGit(root, "status --porcelain=v1 --untracked-files=all");
                     var ignored = RunGit(root, "ls-files -z --others --ignored --exclude-standard -- Assets Packages");
-                    if (status == null || ignored == null) return info;
+                    var flags = RunGit(root, "ls-files -z -v");
+                    if (status == null || ignored == null || flags == null) return info;
+                    var why = new List<string>();
                     var dirty = false;
                     var generated = new List<string>();
                     foreach (var raw in status.Replace("\r", string.Empty).Split('\n'))
@@ -963,10 +968,14 @@ namespace Match3.Engine.Demo.Tests
                         }
                         dirty = true;
                     }
-                    if (ignored.Split('\0').Any(IsCode)) dirty = true;
+                    if (dirty) why.Add("status");
+                    if (ignored.Split('\0').Any(f => f.StartsWith("Assets/", StringComparison.Ordinal) || IsCode(f))) why.Add("ignored");
+                    // `git ls-files -v`: a lowercase tag is assume-unchanged, S/s is skip-worktree.
+                    if (flags.Split('\0').Any(e => e.Length > 1 && (char.IsLower(e[0]) || e[0] == 'S'))) why.Add("flags");
                     generated.Sort(StringComparer.Ordinal);
                     info.UnityGenerated = generated.Count == 0 ? "none" : string.Join(",", generated);
-                    info.State = dirty ? "dirty" : "clean";
+                    info.Why = why.Count == 0 ? "none" : string.Join(",", why);
+                    info.State = why.Count == 0 ? "clean" : "dirty";
                 }
                 catch (Exception) { info.State = "UNKNOWN"; }
                 return info;
