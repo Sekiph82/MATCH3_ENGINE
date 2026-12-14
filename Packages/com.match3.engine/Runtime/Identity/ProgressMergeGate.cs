@@ -339,15 +339,21 @@ namespace Match3.Engine.Runtime.Identity
             RewardSources.All.SelectMany(source => l.InstanceIds(source)
                 .Select(instance => (source, RewardLedgerKey.Derive(l.GameId, l.PlayerId, source, instance))));
 
-        /// <summary>Premium/purchase reconciliation is on hold: any iap or ad_ssv key, or any PremiumGems amount.</summary>
+        /// <summary>
+        /// Premium/purchase reconciliation is on hold: any iap or ad_ssv key, or any PremiumGems amount.
+        /// The paid-flow source set is closed: <c>iap</c> (purchases and restores) and <c>ad_ssv</c> (server-verified ad
+        /// rewards) are the only sources that may record a paid flow. Every other RewardSources entry - in particular
+        /// <c>earned_pack</c>, <c>chest</c> and <c>tournament</c> - must never record a purchase, restore or ad reward:
+        /// their keys are merged as free grants, and only the PremiumGems amount checks would still hold them back.
+        /// ProgressMergeIntegrityMatrixTests case 07 pins the source set and this classification.
+        /// </summary>
         private static bool HoldsPremiumOrAdGrant(RewardLedger l)
         {
             if (l.Balance(CurrencyType.PremiumGems) != 0) return true;
             foreach (var (source, key) in Keys(l))
             {
-                if (string.Equals(source, RewardSources.Purchase, StringComparison.Ordinal) ||
-                    string.Equals(source, RewardSources.AdServerSideVerified, StringComparison.Ordinal))
-                    return true;
+                if (string.Equals(source, RewardSources.Purchase, StringComparison.Ordinal)) return true;
+                if (string.Equals(source, RewardSources.AdServerSideVerified, StringComparison.Ordinal)) return true;
                 var amounts = l.TryGetRecord(key, out var r) ? r.Amounts : l.TryGetTombstone(key, out var t) ? t.Amounts : null;
                 if (amounts != null && amounts.ContainsKey(RewardLedger.PaidAssetId)) return true;
             }

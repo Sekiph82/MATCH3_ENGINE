@@ -44,6 +44,8 @@ namespace Match3.Engine.Tests.Editor
                 { "4f7138c5e96e7ff6f755cf00b9f5469c24374dab56b0a8dcd9286137384f2c01", "158b7161df1ea07d59436ff26d5cecc6173ed746fe4142b80ea904398a937744" };
             public static readonly string[] Collections =
                 { "a4db82c703c943e1c246de5d761f202a99d08b96d21d7e95ce5852b1b795d6c4", "e3c009b1bb3582bc9bbfc95ab70a35db4872013dd3e86de4e29c048bf50f3ad3" };
+            public static readonly string[] PaidSourceSet =
+                { "b0230cc2013a7e0003d72a1e31b37796c5e6a6c76679861ead4794fb791524a1", "a0527f361e43ab52e04992e1cd699df4be229652882c8accde4d9cba05bcc560" };
             public static readonly string[] PremiumOnHold =
                 { "774f827719a2bc08d787c1f7aafa955b93f62aeda91ebd64ddadf67775dd8f64", "c9e11febeb2f4a309b56b6e3cc26bae5b15eb14273f472fae1131c29ad4ddf9e" };
         }
@@ -533,6 +535,69 @@ namespace Match3.Engine.Tests.Editor
             }
             Log(log, "premium", outcomes);
             Finish("M17_012_06_PremiumPurchaseAndAdGrantsStayManualRequired", game, log, Pick(Golden.PremiumOnHold, game));
+        }
+
+        // ---------------- 07: the paid-flow source set is closed ----------------
+
+        [TestCaseSource(nameof(Profiles))]
+        public void M17_012_07_PaidFlowSourceSetIsClosed(string game)
+        {
+            var log = new StringBuilder();
+            var graph = Graph(game);
+            var catalog = Catalog(game);
+            var (a, b) = ValidPair(game, graph, catalog);
+            // Any new reward source must be classified here before it can be merged: the set is pinned exactly.
+            CollectionAssert.AreEqual(new[]
+            {
+                "first_clear", "level_win", "streak", "chest", "earned_pack", "daily", "weekly", "weekly_personal_best",
+                "seasonal_collection", "tournament", "catch_up", "iap", "ad_ssv", "alt_mode"
+            }, RewardSources.All.ToArray());
+            CollectionAssert.AreEqual(new[]
+            {
+                "daily", "weekly", "weekly_personal_best", "seasonal_collection", "tournament", "catch_up", "alt_mode"
+            }, RewardSources.Windowed.ToArray());
+            var paidFlow = new[] { RewardSources.Purchase, RewardSources.AdServerSideVerified };
+            var outcomes = new List<string>();
+            foreach (var source in RewardSources.All)
+            {
+                var windowed = RewardSources.IsWindowed(source);
+                var asset = source == RewardSources.AdServerSideVerified ? "Boosters" : "Coins";
+                if (game == WonderPop)
+                {
+                    if (paidFlow.Contains(source))
+                    {
+                        var rejected = NewLedger(game).TryGrant(new RewardLedgerRequest(game, Player, source, "src-" + source,
+                            new Dictionary<string, long> { [asset] = 7 }, T0, windowed ? T0.AddHours(12) : (DateTime?)null),
+                            TrustedUtcAnchor.Server(T0));
+                        Assert.AreEqual(RewardLedgerOutcome.Rejected, rejected.Outcome, source);
+                        outcomes.Add(source + "=" + rejected.Reason);
+                    }
+                    continue;
+                }
+                var withGrant = AddGrant(b, game, source, "src-" + source, asset, 7, T0.AddMinutes(45),
+                    windowed ? T0.AddMinutes(45).AddHours(12) : (DateTime?)null);
+                var res = Merge(game, a, withGrant, graph, catalog);
+                if (paidFlow.Contains(source))
+                    Assert.AreEqual(R.PremiumReconciliationOnHold, res.Reason, source + " is a paid-flow source");
+                else
+                    Assert.IsTrue(res.Merged, source + " is a free source: " + res.Reason);
+                outcomes.Add(source + "=" + (res.Merged ? "merged" : res.Reason));
+            }
+            if (game != WonderPop)
+            {
+                // earned_pack, chest and tournament must never record paid flows; a paid currency recorded under them is
+                // still held back by the PremiumGems amount check.
+                foreach (var source in new[] { RewardSources.EarnedPack, RewardSources.Chest, RewardSources.Tournament })
+                {
+                    var gems = AddGrant(b, game, source, "gems-" + source, "PremiumGems", 3, T0.AddMinutes(46),
+                        RewardSources.IsWindowed(source) ? T0.AddMinutes(46).AddHours(12) : (DateTime?)null);
+                    var res = Merge(game, a, gems, graph, catalog);
+                    Assert.AreEqual(R.PremiumReconciliationOnHold, res.Reason, source + " with PremiumGems");
+                    outcomes.Add(source + "+PremiumGems=" + res.Reason);
+                }
+            }
+            Log(log, "sources", outcomes);
+            Finish("M17_012_07_PaidFlowSourceSetIsClosed", game, log, Pick(Golden.PaidSourceSet, game));
         }
 
         // ---------------- helpers ----------------

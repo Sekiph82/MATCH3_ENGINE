@@ -41,11 +41,12 @@ PER_PROFILE = (
     "M17_012_04_GrantsAreCountedExactlyOnceAcrossDevices",
     "M17_012_05_CollectionsMergeOnlyWhenOneHistoryContainsTheOther",
     "M17_012_06_PremiumPurchaseAndAdGrantsStayManualRequired",
+    "M17_012_07_PaidFlowSourceSetIsClosed",
 )
 NAME = re.compile(r"^" + re.escape(FIXTURE) + r'\.(M17_012_\d\d_\w+)(?:\("([^"]*)"\))?$')
 MANUAL_ONLY_PROFILE = "Wonder_Pop"
 # Wonder_Pop stays ManualRequired (WonderPopMergeProhibited) in every case, so its digests differ from the four
-# merge-eligible profiles; they are pinned here as well as inside the fixture.
+# merge-eligible profiles; they are pinned here as well as inside the fixture (one per per-profile case).
 WONDER_POP_DIGESTS = {
     "M17_012_01_DivergentProgressMergesFieldByField": "ac1f78024fd5cbf30dad8c04891efa3c2bc46c347f98ece6a45ce48413a1ee04",
     "M17_012_02_MergeIsIdempotentCommutativeAndAssociativeOnSeededStates":
@@ -55,6 +56,7 @@ WONDER_POP_DIGESTS = {
     "M17_012_05_CollectionsMergeOnlyWhenOneHistoryContainsTheOther":
         "e3c009b1bb3582bc9bbfc95ab70a35db4872013dd3e86de4e29c048bf50f3ad3",
     "M17_012_06_PremiumPurchaseAndAdGrantsStayManualRequired": "c9e11febeb2f4a309b56b6e3cc26bae5b15eb14273f472fae1131c29ad4ddf9e",
+    "M17_012_07_PaidFlowSourceSetIsClosed": "a0527f361e43ab52e04992e1cd699df4be229652882c8accde4d9cba05bcc560",
 }
 RECEIPT = re.compile(
     r"M17R1\|case=(?P<case>[\w]+)\|profile=(?P<profile>[\w]+)\|engineApi=(?P<api>\d+\.\d+\.\d+)"
