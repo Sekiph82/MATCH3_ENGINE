@@ -101,7 +101,8 @@ namespace Match3.Engine.Runtime.Identity
 
             // Unconditional (no silent overwrite): equal revision numbers do not prove a lossless merge
             // (two devices can edit offline from the same base), so no conflict is ever auto-resolved,
-            // under any policy. Field-level merge (max stars, safe unlock graph) is NOT_IMPLEMENTED.
+            // under any policy. Field-level merge (max stars, safe unlock graph, exactly-once grants) is the separate
+            // opt-in ProgressMergeGate.TryAutoMerge (ENG-M17-012), which runs this gate first; this method is unchanged.
             return new MergeEligibilityResult(false, "UserConfirmationRequired");
         }
 
