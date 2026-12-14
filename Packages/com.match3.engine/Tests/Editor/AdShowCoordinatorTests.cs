@@ -859,6 +859,115 @@ namespace Match3.Engine.Tests.Editor
             Assert.That(suspension.ResumeCalls, Is.EqualTo(1));
         }
 
+        // ---------- re-entrancy: the session ends inside the provider call (QA FAIL 4e90ae7) ----------
+
+        [Test]
+        public void RepeatRequest_SyncFailureEndsSessionInsideCallback_PriorFailed_NotReTracked_NextAdSuspends()
+        {
+            var suspension = new CountingSuspension();
+            var coordinator = new AdShowCoordinator(new FailingProvider(), suspension);
+            var lifecycle = new RewardedAdLifecycle();
+            Assert.That(coordinator.TryShowRewardedAd(EnabledPlacement(), lifecycle, AdConsentStatus.Granted, false), Is.True);
+            Assert.That(lifecycle.State, Is.EqualTo(RewardedAdState.Failed));
+            Assert.That(coordinator.IsTracking(lifecycle), Is.True, "tracked as Failed, session not ended yet");
+            Assert.That(suspension.SuspendCalls, Is.EqualTo(1));
+
+            // The game ends the session from its state handler, i.e. synchronously inside RequestRewardedAd.
+            var ended = 0;
+            lifecycle.OnStateChanged += (from, to) =>
+            {
+                if (to == RewardedAdState.Failed) { ended++; coordinator.OnAdSessionEnded(lifecycle); }
+            };
+            Assert.That(coordinator.TryShowRewardedAd(EnabledPlacement(), lifecycle, AdConsentStatus.Granted, false), Is.True);
+            Assert.That(ended, Is.EqualTo(1));
+            Assert.That(coordinator.IsTracking(lifecycle), Is.False, "released inside the callback, never re-inserted");
+            Assert.That(suspension.ResumeCalls, Is.EqualTo(1));
+            Assert.That(suspension.IsSuspended, Is.False);
+
+            // The next ad must suspend gameplay again (no phantom entry keeping the count above zero).
+            var next = new RewardedAdLifecycle();
+            Assert.That(coordinator.TryShowRewardedAd(EnabledPlacement(), next, AdConsentStatus.Granted, false), Is.True);
+            Assert.That(suspension.SuspendCalls, Is.EqualTo(2));
+            Assert.That(suspension.IsSuspended, Is.True);
+            coordinator.OnAdSessionEnded(next);
+            Assert.That(suspension.ResumeCalls, Is.EqualTo(2));
+            Assert.That(suspension.IsSuspended, Is.False);
+            Assert.That(coordinator.IsTracking(next), Is.False);
+        }
+
+        [Test]
+        public void RepeatRequest_SyncFailureEndsSessionInsideCallback_PriorUninitialized_NotReTracked_NextAdSuspends()
+        {
+            var suspension = new CountingSuspension();
+            var provider = new FailsFromSecondRequestProvider();
+            var coordinator = new AdShowCoordinator(provider, suspension, loadTimeoutMs: 1000, readyTimeoutMs: 5000);
+            var lifecycle = new RewardedAdLifecycle();
+            lifecycle.OnStateChanged += (from, to) =>
+            {
+                if (to == RewardedAdState.Failed) coordinator.OnAdSessionEnded(lifecycle);
+            };
+            Assert.That(coordinator.TryShowRewardedAd(EnabledPlacement(), lifecycle, AdConsentStatus.Granted, false), Is.True);
+            Assert.That(lifecycle.State, Is.EqualTo(RewardedAdState.Uninitialized), "first request no-ops");
+            Assert.That(coordinator.IsTracking(lifecycle), Is.True);
+
+            Assert.That(coordinator.TryShowRewardedAd(EnabledPlacement(), lifecycle, AdConsentStatus.Granted, false), Is.True);
+            Assert.That(provider.RequestCalls, Is.EqualTo(2));
+            Assert.That(lifecycle.State, Is.EqualTo(RewardedAdState.Failed));
+            Assert.That(coordinator.IsTracking(lifecycle), Is.False);
+            Assert.That(suspension.ResumeCalls, Is.EqualTo(1));
+            Assert.That(suspension.IsSuspended, Is.False);
+
+            // Nothing phantom left to time out or to keep gameplay "suspended" for.
+            coordinator.Tick(0);
+            coordinator.Tick(10000);
+            Assert.That(suspension.ResumeCalls, Is.EqualTo(1));
+
+            var next = new RewardedAdLifecycle();
+            Assert.That(coordinator.TryShowRewardedAd(EnabledPlacement(), next, AdConsentStatus.Granted, false), Is.True);
+            Assert.That(suspension.SuspendCalls, Is.EqualTo(2), "next ad calls Suspend");
+            Assert.That(suspension.IsSuspended, Is.True);
+        }
+
+        [Test]
+        public void RepeatTap_WhileUninitialized_KeepsTheOriginalLoadDeadline()
+        {
+            var suspension = new CountingSuspension();
+            var provider = new NoOpAdapter();
+            var coordinator = new AdShowCoordinator(provider, suspension, loadTimeoutMs: 1000, readyTimeoutMs: 5000);
+            var lifecycle = new RewardedAdLifecycle();
+            Assert.That(coordinator.TryShowRewardedAd(EnabledPlacement(), lifecycle, AdConsentStatus.Granted, false), Is.True);
+            coordinator.Tick(100); // deadline = 1100
+            coordinator.Tick(900);
+            Assert.That(coordinator.TryShowRewardedAd(EnabledPlacement(), lifecycle, AdConsentStatus.Granted, false), Is.True, "repeat tap");
+            Assert.That(provider.RequestCalls, Is.EqualTo(2));
+            Assert.That(suspension.SuspendCalls, Is.EqualTo(1), "a repeat tap never suspends twice");
+            coordinator.Tick(1099);
+            Assert.That(coordinator.IsTracking(lifecycle), Is.True);
+            coordinator.Tick(1100);
+            Assert.That(coordinator.IsTracking(lifecycle), Is.False, "released at the ORIGINAL deadline");
+            Assert.That(suspension.ResumeCalls, Is.EqualTo(1));
+            Assert.That(suspension.IsSuspended, Is.False);
+        }
+
+        // Available adapter whose first request no-ops (lifecycle stays Uninitialized) and whose later requests fail
+        // synchronously with no fill.
+        private sealed class FailsFromSecondRequestProvider : IAdMediationProvider
+        {
+            public int RequestCalls { get; private set; }
+            public string ProviderId => "FailsFromSecondRequest";
+            public bool IsAvailable => true;
+            public void Initialize(string gameId) { }
+
+            public void RequestRewardedAd(string placementId, RewardedAdLifecycle lifecycle)
+            {
+                if (++RequestCalls < 2) return;
+                lifecycle.RequestLoad();
+                lifecycle.NotifyFailed("no fill");
+            }
+
+            public void ShowRewardedAd(string placementId, RewardedAdLifecycle lifecycle) { }
+        }
+
         private sealed class FailingProvider : IAdMediationProvider
         {
             public string ProviderId => "Failing";
