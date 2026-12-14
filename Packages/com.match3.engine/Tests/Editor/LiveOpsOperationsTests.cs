@@ -622,6 +622,41 @@ namespace Match3.Engine.Tests.Editor
             Assert.IsTrue(good.Succeeded, good.Reason);
         }
 
+        [Test]
+        public void Pipeline_WrongKeySigner_RollbackRejectedBeforeTheReleaseLog()
+        {
+            // Releases are signed correctly; then the Prod signer is rewired to the Staging key before a rollback.
+            var wrongKey = false;
+            var signers = K1.Signers().Where(x => x.Environment != ConfigEnvironment.Prod).Concat(new[]
+            {
+                new ConfigReleaseSigner(ConfigEnvironment.Prod, K1.KeyId(ConfigEnvironment.Prod),
+                    payload => K1.Sign(wrongKey ? ConfigEnvironment.Staging : ConfigEnvironment.Prod, payload))
+            });
+            var p = new ConfigReleasePipeline(Game, signers, Keys(K1));
+            Assert.IsTrue(ToProd(p, Bundle(1), 1, TwoApprovers).Succeeded);
+            Assert.IsTrue(ToProd(p, Bundle(2, difficulty: "hard"), 2, OneApprover).Succeeded);
+            var count = p.Log.Entries.Count;
+            var head = p.Log.HeadHash;
+            var live = p.Live(ConfigEnvironment.Prod);
+
+            wrongKey = true;
+            var op = p.Rollback(ConfigEnvironment.Prod, 1, "author-1", OneApprover, At(3));
+            Assert.IsFalse(op.Succeeded);
+            Assert.AreEqual(R.SignerKeyMismatch, op.Reason);
+            Assert.IsNull(op.Record);
+            Assert.AreEqual(count, p.Log.Entries.Count, "nothing appended to the release log");
+            Assert.AreEqual(head, p.Log.HeadHash);
+            Assert.AreEqual(live, p.Live(ConfigEnvironment.Prod), "live Prod bundle unchanged");
+
+            // With the signer fixed, the same rollback goes through (the failed attempt consumed no sequence).
+            wrongKey = false;
+            var fixedOp = p.Rollback(ConfigEnvironment.Prod, 1, "author-1", OneApprover, At(3));
+            Assert.IsTrue(fixedOp.Succeeded, fixedOp.Reason);
+            Assert.AreEqual(count + 1, p.Log.Entries.Count);
+            Assert.AreEqual(3, fixedOp.Record.Sequence);
+            Assert.AreEqual(Bundle(1), p.Live(ConfigEnvironment.Prod));
+        }
+
         // ---------- fail closed on unexpected exceptions ----------
 
         [Test]
