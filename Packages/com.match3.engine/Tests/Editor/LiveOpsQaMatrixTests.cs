@@ -162,10 +162,17 @@ namespace Match3.Engine.Tests.Editor
             return runs;
         }
 
+        /// <summary>QA title profile with both alternative-mode capabilities on (ENG-M20-015: ModeSession.Start requires
+        /// the profile capability as well as the LiveOps flag; both stay OFF in the shipped placeholder profiles).</summary>
+        private static GameProfile ModeProfile(string game) =>
+            new GameProfile(game, "placeholder." + game.ToLowerInvariant(), ProfileAgeRule.General, ProfileContentChannel.Development,
+                new[] { new FeatureFlag("timed", EngineCompatibility.MinimumCapability), new FeatureFlag("endless", EngineCompatibility.MinimumCapability) });
+
         private static ModeSession Play(string game, ModeTemplate t, uint seed)
         {
-            var s = ModeSession.Start(game, t, seed, 1000, Matcher,
-                FeatureFlagRecord.Create(game, LiveOpsFeature.TimedMode, 1, true, false), FeatureFlagPolicy.Default);
+            var s = ModeSession.Start(ModeProfile(game), t, seed, 1000, Matcher,
+                FeatureFlagRecord.Create(game, t.Kind == GameModeKind.Endless ? LiveOpsFeature.EndlessMode : LiveOpsFeature.TimedMode,
+                    1, true, false), FeatureFlagPolicy.Default);
             var board = s.Board;
             foreach (var p in board.Keys.OrderBy(p => p.Row).ThenBy(p => p.Column))
                 foreach (var q in new[] { new BoardPosition(p.Row, p.Column + 1), new BoardPosition(p.Row + 1, p.Column) })
@@ -203,7 +210,7 @@ namespace Match3.Engine.Tests.Editor
             Assert.IsNotNull(ticket, why);
             var run = Play(game, template.Mode, ticket.Seed);
             Assert.AreEqual(TournamentSubmitStatus.Accepted, svc.Submit(ticket, 1000, run.Inputs, run.Score,
-                ticket.ServerIssuedUtc.AddMinutes(2), Elig(game), flag, FeatureFlagPolicy.Default));
+                ticket.ServerIssuedUtc.AddMinutes(2), _ => Elig(game), flag, FeatureFlagPolicy.Default));
             return svc;
         }
 
@@ -414,7 +421,7 @@ namespace Match3.Engine.Tests.Editor
             else
             {
                 var cup = WonTournament(game, "cup.expired", Now.AddDays(-1), Now);
-                Assert.AreEqual(TournamentSubmitStatus.Closed, cup.Submit(null, 1000, new ModeInput[0], 0, Now, Elig(game),
+                Assert.AreEqual(TournamentSubmitStatus.Closed, cup.Submit(null, 1000, new ModeInput[0], 0, Now, _ => Elig(game),
                     Flag(game, LiveOpsFeature.TournamentMode), FeatureFlagPolicy.Default));
                 var close = Close(cup, w, Now + cup.Template.PrizeClaimWindow + TimeSpan.FromHours(1));
                 Assert.AreEqual(0, close.Granted.Count);
