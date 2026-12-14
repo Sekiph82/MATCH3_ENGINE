@@ -158,8 +158,13 @@ namespace Match3.Engine.Runtime.Commerce
                 throw;
             }
             // A repeat request for an ad that is loading, loaded or handed to the SDK (lenient adapter no-op) keeps its
-            // tracking (incl. ShowInvoked); only a real restart from Uninitialized/terminal starts fresh.
-            if (!added && IsRestartable(priorState))
+            // tracking (incl. ShowInvoked); only a real restart from a terminal state starts fresh. A repeat request
+            // while still Uninitialized keeps the original load deadline (repeat taps never extend it).
+            // Re-entrancy: the provider may have ended the session synchronously (e.g. no-fill -> Failed ->
+            // OnStateChanged -> OnAdSessionEnded), which already released the lifecycle and possibly resumed gameplay.
+            // Only reset an entry that is STILL tracked; never re-insert a released lifecycle (that would track it
+            // without a Suspend and make the next ad skip Suspend).
+            if (!added && IsTerminal(priorState) && _tracked.ContainsKey(lifecycle))
                 _tracked[lifecycle] = new Tracked();
             return true;
         }
@@ -282,9 +287,8 @@ namespace Match3.Engine.Runtime.Commerce
             return false;
         }
 
-        private static bool IsRestartable(RewardedAdState state) =>
-            state == RewardedAdState.Uninitialized || state == RewardedAdState.Completed ||
-            state == RewardedAdState.Skipped || state == RewardedAdState.Failed;
+        private static bool IsTerminal(RewardedAdState state) =>
+            state == RewardedAdState.Completed || state == RewardedAdState.Skipped || state == RewardedAdState.Failed;
 
         private static bool SdkOwnsScreen(RewardedAdLifecycle lifecycle, Tracked tracked) =>
             lifecycle.State == RewardedAdState.Showing ||
