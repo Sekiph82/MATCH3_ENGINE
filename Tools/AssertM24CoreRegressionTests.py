@@ -200,7 +200,7 @@ def main():
             errors.append("source hash %s in %s(%s) differs from expected commit's %s"
                           % (r.group("src"), key[0], key[1], expected_src))
         if r.group("defs") != expected_defs:
-            errors.append("compile settings (scriptingDefineSymbols/additionalCompilerArguments) hash %s in %s(%s) differs "
+            errors.append("compile settings hash (defs=: " + ",".join(COMPILE_SETTINGS_KEYS) + ") %s in %s(%s) differs "
                           "from expected commit's %s" % (r.group("defs"), key[0], key[1], expected_defs))
         gen = r.group("gen")
         if gen == "UNKNOWN":
