@@ -1049,6 +1049,33 @@ namespace Match3.Engine.Tests.Editor
             Assert.That(suspension.ResumeCalls, Is.EqualTo(1));
         }
 
+        [Test]
+        public void FailResetAndTapBetweenTicks_NewLoadGetsItsOwnDeadline()
+        {
+            var suspension = new CountingSuspension();
+            var coordinator = new AdShowCoordinator(new LoadingOnlyOnceProvider(), suspension, loadTimeoutMs: 1000, readyTimeoutMs: 5000);
+            var lifecycle = new RewardedAdLifecycle();
+            Assert.That(coordinator.TryShowRewardedAd(EnabledPlacement(), lifecycle, AdConsentStatus.Granted, false), Is.True);
+            coordinator.Tick(100); // cycle 1 Loading observed, deadline 1100
+
+            // Within one frame (no Tick in between): the load fails, the game Reset()s and taps again.
+            lifecycle.NotifyFailed("no fill");
+            lifecycle.Reset();
+            Assert.That(coordinator.TryShowRewardedAd(EnabledPlacement(), lifecycle, AdConsentStatus.Granted, false), Is.True);
+            Assert.That(lifecycle.State, Is.EqualTo(RewardedAdState.Loading));
+            Assert.That(suspension.SuspendCalls, Is.EqualTo(1));
+
+            coordinator.Tick(1050); // cycle 2 Loading first observed here: deadline 2050
+            coordinator.Tick(1100);
+            Assert.That(coordinator.IsTracking(lifecycle), Is.True, "cycle 1's deadline must not apply to cycle 2");
+            coordinator.Tick(2049);
+            Assert.That(coordinator.IsTracking(lifecycle), Is.True);
+            coordinator.Tick(2050);
+            Assert.That(coordinator.IsTracking(lifecycle), Is.False);
+            Assert.That(lifecycle.State, Is.EqualTo(RewardedAdState.Failed));
+            Assert.That(suspension.ResumeCalls, Is.EqualTo(1));
+        }
+
         // First request fails synchronously (no fill); later requests load synchronously. Show is deferred.
         private sealed class FailsFirstThenLoadsProvider : IAdMediationProvider
         {

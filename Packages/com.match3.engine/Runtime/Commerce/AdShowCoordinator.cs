@@ -292,6 +292,9 @@ namespace Match3.Engine.Runtime.Commerce
         // A repeat request on a tracked lifecycle starts a NEW ad cycle (fresh tracking) when:
         // - the lifecycle is terminal now (restart after Completed/Skipped/Failed without OnAdSessionEnded), or
         // - the last state Tick observed was terminal and the game has since Reset() it, or
+        // - the lifecycle is Uninitialized but Tick last observed a later state (Loading/Ready/...): the previous cycle
+        //   ended and was Reset() between two Ticks (e.g. Loading -> Failed -> Reset -> tap in one frame), so its load
+        //   timer must not carry over to the new load, or
         // - ShowInvoked is stale: a show was handed to the SDK earlier but the lifecycle is no longer Ready/Showing,
         //   so that show cycle is over (otherwise TryShowLoadedRewardedAd would refuse and backgrounding would treat
         //   the new ad as SDK-owned until the ready timeout).
@@ -299,6 +302,7 @@ namespace Match3.Engine.Runtime.Commerce
         private static bool StartsNewCycle(Tracked tracked, RewardedAdState priorState) =>
             IsTerminal(priorState) ||
             (tracked.Observed && IsTerminal(tracked.ObservedState)) ||
+            (priorState == RewardedAdState.Uninitialized && tracked.Observed && tracked.ObservedState != RewardedAdState.Uninitialized) ||
             (tracked.ShowInvoked && priorState != RewardedAdState.Ready && priorState != RewardedAdState.Showing);
 
         private static bool IsTerminal(RewardedAdState state) =>
