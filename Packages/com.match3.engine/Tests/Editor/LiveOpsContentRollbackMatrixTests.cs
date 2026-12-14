@@ -20,6 +20,10 @@ namespace Match3.Engine.Tests.Editor
     //     (promote, recover-from-invalid rollback, offline selection) and RemoteReleaseState;
     //   - FeatureFlagGate as the owner kill switch fed only from accepted signed bundles, LimitedTimeChallengeGate for
     //     expired events.
+    // Not covered here (NOT_VERIFIED): pack/event expiry uses the stager's plain `long now`, not a TrustedUtcAnchor, so
+    // the trusted time source for content expiry is unverified; and this fixture itself feeds the accepted bundle's flag
+    // into FeatureFlagGate and the staging outcome into LimitedTimeChallengeGate - the production wiring that does so
+    // is not exercised.
     // Keys are generated per run in memory (ES256 via the engine's test-only EcdsaP256 tooling, RSA via the platform);
     // only public halves are pinned and no key material is written anywhere. Signatures are random per run, so the
     // pinned digests cover outcomes, reasons, versions and sequences only (never signatures or game-specific hashes) and

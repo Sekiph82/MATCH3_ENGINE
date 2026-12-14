@@ -6,11 +6,17 @@ using UnityEngine;
 
 namespace Match3.Engine.Tests.Editor
 {
-    // ENG-M24-006: Unity rewrites Addressables and ProjectSettings files part-way through a batch test run (after the
-    // tests that touch them). This assembly's fixtures run after the Demo assembly's, so a lazy snapshot taken at the
-    // first E006R1 receipt would describe Unity's own mid-run edits instead of the checkout that was compiled. In a
-    // batch -runTests session only, take the working-tree snapshot at domain load, before any test runs; the receipt
-    // then reports the tree the tested assemblies were compiled from. Interactive editors are untouched.
+    // ENG-M24-006: tracked project files change on disk part-way through a batch test run, before this assembly's
+    // fixtures run (they run after the Demo assembly's), so a lazy snapshot taken at the first E006R1 receipt would
+    // describe those writes instead of the checkout that was compiled. Observed with Unity 6000.6.5f1 (evidence in the
+    // ENG-M24-006 TASKS note):
+    //   - ProjectSettings/ProjectSettings.asset is re-serialized by the editor in every batch run, even a run of only
+    //     this fixture (the tracked file lacks the trailing spaces Unity writes); in the full suite the write landed when
+    //     the existing NeutralSignedNativeBundleEditorTests (BuildPipeline.BuildAssetBundles) started;
+    //   - the existing NeutralOfficialAddressablesEditModeTests (ENG-M11-008; AssetDatabase.SaveAssets and
+    //     AddressableAssetSettings.BuildPlayerContent) writes four tracked Assets/AddressableAssetsData files.
+    // In a batch -runTests session only, the working-tree snapshot is therefore taken at domain load, before any test
+    // runs. Interactive editors are untouched.
     internal static class M24ReceiptSnapshot
     {
         [InitializeOnLoadMethod]
