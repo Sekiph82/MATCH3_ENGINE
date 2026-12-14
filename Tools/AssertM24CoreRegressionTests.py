@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """ENG-M24-001 fail-closed check of the core mechanics regression matrix in Unity NUnit XML.
 
-usage: AssertM24CoreRegressionTests.py --expected-sha <git sha> <nunit-xml> [<nunit-xml> ...]
+usage: AssertM24CoreRegressionTests.py --expected-sha <40-hex sha> --repo <git checkout> [--expected-engine-api 1.0.0]
+       <nunit-xml> [<nunit-xml> ...]
 
 Exits non-zero unless every named case ran and passed exactly once for every real game profile, every case
-carries a well-formed M24R1 receipt naming the expected source SHA, one engine API version and the pinned SDK,
-and each mechanic's golden digest is identical across all five profiles. Skipped, Inconclusive, missing,
+carries a well-formed M24R2 receipt naming exactly the expected 40-hex source SHA, the pinned engine API version and
+the pinned SDK, a clean working tree (tree=clean) and a source hash equal to the hash recomputed from the expected
+commit in --repo, and each mechanic's golden digest is identical across all five profiles. Skipped, Inconclusive, missing,
 duplicated, unexpected or failed cases are all failures. A PASS here is a builder-run check only; ENG-M24-001
 acceptance still needs a release-candidate rerun and independent QA.
 """
 import argparse
+import hashlib
 import re
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
@@ -28,11 +32,28 @@ PER_PROFILE = (
     "M24_001_08_InvalidInputsFailClosed",
 )
 SDK_PIN = "libra-match3-sdk@771e62908056c2c5fa69937a52ca52ab589f19ea"
+ENGINE_API = "1.0.0"
+SOURCE_DIRS = ("Packages/com.match3.engine", "Assets/Match3Demo")
 NAME = re.compile(r"^" + re.escape(FIXTURE) + r'\.(M24_001_\d\d_\w+)(?:\("([^"]*)"\))?$')
 RECEIPT = re.compile(
-    r"M24R1\|case=(?P<case>[\w]+)\|profile=(?P<profile>[\w]+)\|engineApi=(?P<api>\d+\.\d+\.\d+)"
-    r"\|sdk=(?P<sdk>[\w@.\-]+)\|sha=(?P<sha>[0-9a-f]{40}|UNKNOWN)\|seeds=(?P<seeds>[\d,\-]+)"
+    r"M24R2\|case=(?P<case>[\w]+)\|profile=(?P<profile>[\w]+)\|engineApi=(?P<api>\d+\.\d+\.\d+)"
+    r"\|sdk=(?P<sdk>[\w@.\-]+)\|sha=(?P<sha>[0-9a-f]{40}|UNKNOWN)\|tree=(?P<tree>clean|dirty|UNKNOWN)"
+    r"\|gen=(?P<gen>\d+)\|src=(?P<src>[0-9a-f]{64}|UNKNOWN)\|seeds=(?P<seeds>[\d,\-]+)"
     r"\|digest=(?P<digest>[0-9a-f]{64})")
+
+
+def source_hash_at(repo, sha):
+    """Same algorithm as SourceInfo.SourceHash in the fixture, computed from the commit instead of the working tree."""
+    out = subprocess.run(["git", "-C", repo, "ls-tree", "-r", "--name-only", sha, "--"] + list(SOURCE_DIRS),
+                         check=True, capture_output=True).stdout.decode("utf-8")
+    files = [f for f in out.splitlines() if f.endswith(".cs") or f.endswith(".asmdef")]
+    files.append("Packages/manifest.json")
+    lines = []
+    for rel in sorted(files):
+        blob = subprocess.run(["git", "-C", repo, "cat-file", "blob", sha + ":" + rel],
+                              check=True, capture_output=True).stdout
+        lines.append(rel + "\0" + hashlib.sha256(blob.replace(b"\r\n", b"\n")).hexdigest() + "\n")
+    return hashlib.sha256("".join(lines).encode("utf-8")).hexdigest()
 
 
 def fail(errors):
@@ -54,11 +75,23 @@ def receipts_of(case):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--expected-sha", required=True)
+    ap.add_argument("--repo", required=True, help="git checkout containing the expected commit")
+    ap.add_argument("--expected-engine-api", default=ENGINE_API)
     ap.add_argument("xml", nargs="+")
     args = ap.parse_args()
-    expected_sha = args.expected_sha.strip().lower()
-    if not re.fullmatch(r"[0-9a-f]{7,40}", expected_sha):
-        fail(["--expected-sha must be 7..40 lowercase hex characters"])
+    expected_sha = args.expected_sha.strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", expected_sha):
+        fail(["--expected-sha must be the full 40-character lowercase hex commit SHA"])
+    if args.expected_engine_api != ENGINE_API:
+        fail(["--expected-engine-api %s is not the pinned %s" % (args.expected_engine_api, ENGINE_API)])
+    try:
+        resolved = subprocess.run(["git", "-C", args.repo, "rev-parse", "--verify", expected_sha + "^{commit}"],
+                                  check=True, capture_output=True).stdout.decode().strip()
+        expected_src = source_hash_at(args.repo, expected_sha)
+    except (subprocess.CalledProcessError, OSError) as e:
+        fail(["cannot read expected commit %s from %s: %s" % (expected_sha, args.repo, e)])
+    if resolved != expected_sha:
+        fail(["expected SHA does not resolve to itself in --repo"])
 
     errors = []
     seen = {}
@@ -85,7 +118,7 @@ def main():
         errors.append("unexpected case %s(%s)" % key)
 
     digests = {}
-    apis, shas = set(), set()
+    apis, shas, gens = set(), set(), set()
     for key in sorted(set(seen) & expected):
         case = seen[key]
         result = case.get("result")
@@ -102,8 +135,16 @@ def main():
         if r.group("sdk") != SDK_PIN:
             errors.append("unexpected SDK pin in %s(%s): %s" % (key[0], key[1], r.group("sdk")))
         sha = r.group("sha")
-        if sha == "UNKNOWN" or not sha.startswith(expected_sha):
+        if sha != expected_sha:
             errors.append("source SHA %s in %s(%s) does not match expected %s" % (sha, key[0], key[1], expected_sha))
+        if r.group("api") != ENGINE_API:
+            errors.append("engine API %s in %s(%s) is not the pinned %s" % (r.group("api"), key[0], key[1], ENGINE_API))
+        if r.group("tree") != "clean":
+            errors.append("working tree was %s when %s(%s) ran" % (r.group("tree"), key[0], key[1]))
+        if r.group("src") != expected_src:
+            errors.append("source hash %s in %s(%s) differs from expected commit's %s"
+                          % (r.group("src"), key[0], key[1], expected_src))
+        gens.add(int(r.group("gen")))
         apis.add(r.group("api"))
         shas.add(sha)
         digests.setdefault(key[0], set()).add(r.group("digest"))
@@ -118,8 +159,10 @@ def main():
 
     if errors:
         fail(errors)
-    print("UNITY_M24_001_CORE_REGRESSION=PASS CASES=%d PROFILES=%d SKIPPED=0 INCONCLUSIVE=0 SHA=%s ENGINE_API=%s SDK=%s"
-          % (len(expected), len(PROFILES), shas.pop(), apis.pop(), SDK_PIN))
+    print("UNITY_M24_001_CORE_REGRESSION=PASS CASES=%d PROFILES=%d SKIPPED=0 INCONCLUSIVE=0 SHA=%s ENGINE_API=%s SDK=%s "
+          "TREE=clean SRC=%s UNITY_GENERATED_SETTINGS_EDITS=%s"
+          % (len(expected), len(PROFILES), shas.pop(), apis.pop(), SDK_PIN, expected_src,
+             ",".join(str(g) for g in sorted(gens))))
     print("ENG_M24_001_ACCEPTANCE=NOT_VERIFIED (needs release-candidate SHA rerun, PlayMode SDK DemoGame replay "
           "per profile, redacted Drive evidence and independent QA)")
 

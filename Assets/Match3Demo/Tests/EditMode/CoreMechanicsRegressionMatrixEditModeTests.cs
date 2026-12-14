@@ -25,20 +25,21 @@ namespace Match3.Engine.Demo.Tests
     // a profile-dependent digest or a source SHA other than the expected one.
     public sealed class CoreMechanicsRegressionMatrixEditModeTests
     {
-        public const string ReceiptSchema = "M24R1";
+        public const string ReceiptSchema = "M24R2";
         private const int N = 7;
 
-        // Golden digests at ENG-M24-001 introduction. A change here is a mechanics change and needs review.
+        // Golden digests (ENG-M24-001; 02/05/07/08 re-pinned by the hardening round because their logs gained new fields).
+        // A change here is a mechanics change and needs review. Semantic assertions run before every golden check.
         internal static class Golden
         {
             public const string Shapes = "5e69f7190087b7c18dd2cd98ffe58dd9f349736f6eb6aa3e669376bfb08a3521";
-            public const string SolverParity = "8e240cd5172bae6c8362dffc5e953fb2705358d3da45f6a47f0c8a382593fe56";
+            public const string SolverParity = "07df322131257a52ba3a73bf05eeb4924234146de68317b515e0e8b61aea2f47";
             public const string Specials = "66d1b2b25b1c8302544aaed0f20ee5ff49f37624bd39c6b39a5aab5d0096eef3";
             public const string Obstacles = "8aa53a6dbf39cfe6ab92097ceeeee5d50dc3dcc1faad255955cdc9bf4d023658";
-            public const string GravityRefill = "33651821dfa88659baefe843cf9689f72bf155d47770d7968922ac2fb8e8dc4d";
+            public const string GravityRefill = "19331c0948a9790d8d1d7b2be37cae6278ddd41b8d1c6f3a6f136f3bde9c2a6c";
             public const string Boosters = "a8bd792767532075dfac671c37506170fe355ae763a05470984e0d116eca7f49";
-            public const string CascadeReplay = "a7753603356b269175dd8b5f6436cf856e35381ee690837ea6599e0c19a9179d";
-            public const string FailClosed = "52b13a13f594c38adeb27438fdcf9954c3ff057e3b23a4f96876c5f2e50ae644";
+            public const string CascadeReplay = "7a54437d34ad39c2e777f8af3d8e92305582d227f3ae1916c104e6a8d7a703de";
+            public const string FailClosed = "2cc43ee791b2652b9e1bfcc9edca932fc5b855f80d11271aacd60dcd8db4ba42";
         }
 
         public static IEnumerable<string> Profiles => GameProfileCatalog.Ids;
@@ -137,6 +138,7 @@ namespace Match3.Engine.Demo.Tests
 
                 var accepted = new HashSet<SwapCandidate>(sdk.FindRealLegalMoves(board).Accepted);
                 var geometric = Geometric();
+                var legalForSeed = 0;
                 Assert.AreEqual(2 * N * (N - 1), geometric.Count);
                 foreach (var c in geometric)
                 {
@@ -146,6 +148,7 @@ namespace Match3.Engine.Demo.Tests
                         "SDK parity mismatch seed " + seed + " swap " + c.Source + ">" + c.Target);
                     if (!full) { illegalTotal++; continue; }
                     legalTotal++;
+                    legalForSeed++;
                     // Every new run must pass through a swapped cell, and the planner conserves run cells.
                     Assert.IsTrue(runs.All(r => r.Cells.Contains(c.Source) || r.Cells.Contains(c.Target)));
                     var plans = SpecialMatchPlanner.Plan(runs, new[] { c.Target, c.Source });
@@ -154,7 +157,8 @@ namespace Match3.Engine.Demo.Tests
                     log.Append(seed).Append(':').Append(c.Source).Append('>').Append(c.Target).Append('=')
                         .Append(SpecialGoldenHasher.HashMatchPlans(plans)).Append(';');
                 }
-                log.Append('#').Append(Snapshot(board)).Append('\n');
+                Assert.AreEqual(legalForSeed, accepted.Count, "SDK legal-move count must equal full-board legal count, seed " + seed);
+                log.Append('#').Append(legalForSeed).Append('#').Append(Snapshot(board)).Append('\n');
             }
             Assert.Greater(legalTotal, 0);
             Assert.Greater(illegalTotal, 0);
@@ -342,6 +346,11 @@ namespace Match3.Engine.Demo.Tests
                 for (var r = 0; r < holes; r++) Assert.IsFalse(settled.Occupants.ContainsKey(P(r, c)), "gaps rise to the top");
                 for (var r = holes; r < N; r++) Assert.IsTrue(settled.Occupants.ContainsKey(P(r, c)));
             }
+            // Column 1 lost rows 3..5; its survivors (rows 0,1,2 = C,D,B by the background formula) fall onto row 6 (C).
+            CollectionAssert.AreEqual(new[] { "C", "D", "B", "C" },
+                Enumerable.Range(3, 4).Select(r => settled.Occupants[P(r, 1)]).ToArray());
+            Assert.AreEqual(Background[(0 + 2) % 3], settled.Occupants[P(1, 2)], "column 2 shifts down by one");
+            Assert.AreEqual(Background[(0 + 3) % 3], settled.Occupants[P(1, 3)], "column 3 shifts down by one");
             var catalog = new[] { new WeightedContent("A", 1), new WeightedContent("B", 1), new WeightedContent("C", 1), new WeightedContent("D", 1) };
             var refill = WeightedRefillPlanner.Plan(new BoardTopology(N, N), settled.Occupants, catalog, new SeededRandom(20261214u));
             var refillAgain = WeightedRefillPlanner.Plan(new BoardTopology(N, N), settled.Occupants, catalog, new SeededRandom(20261214u));
@@ -349,6 +358,10 @@ namespace Match3.Engine.Demo.Tests
             Assert.AreEqual(5, refill.Spawned.Count);
             CollectionAssert.AreEqual(refill.Spawned.Select(s => s.Position + "=" + s.ContentId).ToArray(),
                 refillAgain.Spawned.Select(s => s.Position + "=" + s.ContentId).ToArray());
+            // Independent oracle: re-implemented xorshift32 + unbiased rejection + cumulative weights, row-major empties.
+            CollectionAssert.AreEqual(new[] { P(0, 1), P(0, 2), P(0, 3), P(1, 1), P(2, 1) }, refill.Spawned.Select(x => x.Position).ToArray());
+            CollectionAssert.AreEqual(RefillOracle(20261214u, catalog, 5), refill.Spawned.Select(x => x.ContentId).ToArray(),
+                "refill colors must match the independent xorshift32 oracle");
             log.Append("cascade=").Append(Snapshot(refill.Occupants)).Append("|runs=").Append(sdk.GetSdkMatchRuns(refill.Occupants).Count).Append('\n');
 
             // Holes and locks: segments compact independently, locked pieces never move, locked empty never fills.
@@ -371,16 +384,54 @@ namespace Match3.Engine.Demo.Tests
             Assert.IsFalse(filled.Occupants.ContainsKey(P(2, 0)), "hole stays empty");
             Assert.IsFalse(filled.Occupants.ContainsKey(P(1, 2)), "locked empty cell is never filled");
             Assert.AreEqual(5 * 3 - 2, filled.Occupants.Count);
+            Assert.AreEqual("D", down.Occupants[P(0, 2)], "a piece above a locked empty cell cannot fall through it");
+            // Uneven weights on a hand-built board: oracle-checked colors, positions in row-major order.
+            var weighted = new[] { new WeightedContent("A", 1), new WeightedContent("B", 2), new WeightedContent("C", 3) };
+            var handBuilt = new BoardTopology(3, 3, holes: new[] { P(1, 1) }, locked: new[] { P(0, 2), P(2, 0) },
+                occupants: new[] { new BoardOccupant(P(2, 0), "L"), new BoardOccupant(P(2, 1), "A") });
+            var handFill = WeightedRefillPlanner.Plan(handBuilt, handBuilt.Occupants, weighted, new SeededRandom(12345u));
+            CollectionAssert.AreEqual(new[] { P(0, 0), P(0, 1), P(1, 0), P(1, 2), P(2, 2) }, handFill.Spawned.Select(x => x.Position).ToArray());
+            CollectionAssert.AreEqual(RefillOracle(12345u, weighted, 5), handFill.Spawned.Select(x => x.ContentId).ToArray(),
+                "weighted refill colors must match the independent oracle");
+            Assert.AreEqual("L", handFill.Occupants[P(2, 0)]);
+            Assert.IsFalse(handFill.Occupants.ContainsKey(P(0, 2)));
+            Assert.IsFalse(handFill.Occupants.ContainsKey(P(1, 1)));
+            CollectionAssert.AreEqual(RefillOracle(5u, catalog, filled.Spawned.Count), filled.Spawned.Select(x => x.ContentId).ToArray());
+
+            // Every cardinal direction on a hand-built 3x4 board (hole at 1:1, locked X at 2:2), hand-computed.
+            var lanes = new BoardTopology(3, 4, holes: new[] { P(1, 1) }, locked: new[] { P(2, 2) },
+                occupants: new[]
+                {
+                    new BoardOccupant(P(0, 0), "A"), new BoardOccupant(P(0, 3), "B"), new BoardOccupant(P(1, 2), "C"),
+                    new BoardOccupant(P(2, 0), "D"), new BoardOccupant(P(1, 3), "E"), new BoardOccupant(P(2, 2), "X")
+                });
+            AssertCells(GravityPlanner.PlanCardinal(lanes, GravityDirection.Down).Occupants,
+                "1:0=A", "1:2=C", "1:3=B", "2:0=D", "2:2=X", "2:3=E");
+            AssertCells(GravityPlanner.PlanCardinal(lanes, GravityDirection.Up).Occupants,
+                "0:0=A", "0:2=C", "0:3=B", "1:0=D", "1:3=E", "2:2=X");
+            AssertCells(GravityPlanner.PlanCardinal(lanes, GravityDirection.Left).Occupants,
+                "0:0=A", "0:1=B", "1:2=C", "1:3=E", "2:0=D", "2:2=X");
+            AssertCells(GravityPlanner.PlanCardinal(lanes, GravityDirection.Right).Occupants,
+                "0:2=A", "0:3=B", "1:2=C", "1:3=E", "2:1=D", "2:2=X");
+
+            // Diagonal slide around a locked empty cell, both tie-breaks, hand-computed.
+            var diagonal = new BoardTopology(3, 3, locked: new[] { P(2, 1) },
+                occupants: new[] { new BoardOccupant(P(1, 1), "X"), new BoardOccupant(P(0, 1), "Y") });
+            var lower = GravityPlanner.PlanDiagonal(diagonal, GravityDirection.Down, DiagonalTieBreak.LowerCoordinate, 8);
+            var higher = GravityPlanner.PlanDiagonal(diagonal, GravityDirection.Down, DiagonalTieBreak.HigherCoordinate, 8);
+            AssertCells(lower.Occupants, "2:0=X", "2:2=Y");
+            AssertCells(higher.Occupants, "2:0=Y", "2:2=X");
+            Assert.AreEqual(3, lower.Moves.Count);
+            Assert.AreEqual(3, higher.Moves.Count);
             Log(log, "down", down.Occupants.OrderBy(x => x.Key.Row).ThenBy(x => x.Key.Column).Select(x => x.Key + "=" + x.Value));
             Log(log, "fill", filled.Spawned.Select(s => s.Position + "=" + s.ContentId));
             foreach (GravityDirection d in Enum.GetValues(typeof(GravityDirection)))
                 Log(log, "dir" + (int)d, GravityPlanner.PlanCardinal(topology, d).Occupants
                     .OrderBy(x => x.Key.Row).ThenBy(x => x.Key.Column).Select(x => x.Key + "=" + x.Value));
-            Log(log, "diag", GravityPlanner.PlanDiagonal(new BoardTopology(3, 3, locked: new[] { P(2, 1) },
-                    occupants: new[] { new BoardOccupant(P(1, 1), "X") }), GravityDirection.Down, DiagonalTieBreak.LowerCoordinate, 8)
-                .Occupants.Select(x => x.Key + "=" + x.Value));
+            Log(log, "diag", lower.Moves.Concat(higher.Moves).Select(m => m.Source + ">" + m.Target + "=" + m.ContentId));
+            Log(log, "hand", handFill.Spawned.Select(x => x.Position + "=" + x.ContentId));
 
-            Finish("M24_001_05_GravityAndSeededRefillAfterSdkClear", profileId, "20261214,5", log, Golden.GravityRefill);
+            Finish("M24_001_05_GravityAndSeededRefillAfterSdkClear", profileId, "20261214,5,12345", log, Golden.GravityRefill);
         }
 
         // ---------------- 06: boosters ----------------
@@ -446,10 +497,17 @@ namespace Match3.Engine.Demo.Tests
 
         private static readonly uint[] ReplaySeeds = { 20261013u, 20261214u, 314159u };
 
+        // Exact 10-move classic scores per seed (pinned at ENG-M24-001; profile-independent).
+        private static readonly Dictionary<uint, int> ExpectedScores = new Dictionary<uint, int>
+        {
+            { 20261013u, 397 }, { 20261214u, 568 }, { 314159u, 942 }
+        };
+
         [TestCaseSource(nameof(Profiles))]
         public void M24_001_07_SdkCascadeRunReplaysDeterministicallyAndIsProfileBound(string profileId)
         {
             RequirePlaceholder(profileId);
+            var sdk = Sdk();
             var ids = GameProfileCatalog.Ids;
             var other = ids[(ids.ToList().IndexOf(profileId) + 1) % ids.Count];
             var template = ClassicTemplate();
@@ -467,11 +525,35 @@ namespace Match3.Engine.Demo.Tests
                 var replay = ModeSession.Replay(profileId, template, seed, AlternativeModesEditModeTests.Start,
                     new ModeInput[0], matcher);
                 var replaySnapshots = new List<string>();
+                var cascadeSwaps = 0;
                 foreach (var input in live.Inputs)
                 {
-                    Assert.AreNotEqual(ModeInputStatus.Rejected, replay.Apply(input));
-                    if (input.Kind == ModeInputKind.Swap) replaySnapshots.Add(replay.BoardSnapshot());
+                    if (input.Kind != ModeInputKind.Swap)
+                    {
+                        Assert.AreNotEqual(ModeInputStatus.Rejected, replay.Apply(input));
+                        continue;
+                    }
+                    // Independent first-stage score: SDK runs on the swapped pre-move board, ScoreEvent at depth 0.
+                    // Any score beyond it can only come from further cascade stages (each stage clears >= 3 cells).
+                    var before = replay.Board.ToDictionary(x => x.Key, x => x.Value);
+                    var scoreBefore = replay.Score;
+                    var firstStage = new HashSet<BoardPosition>(sdk.GetSdkMatchRuns(
+                        Swap(before, new SwapCandidate(input.From, input.To))).SelectMany(r => r.Cells));
+                    Assert.GreaterOrEqual(firstStage.Count, 3);
+                    Assert.AreEqual(ModeInputStatus.Applied, replay.Apply(input));
+                    var delta = replay.Score - scoreBefore;
+                    var stage0 = DeterministicScorePlanner.ScoreEvent(firstStage.Count * template.PointsPerCell, 0);
+                    Assert.GreaterOrEqual(delta, stage0, "a swap scores at least its first SDK-detected stage");
+                    if (delta > stage0)
+                    {
+                        cascadeSwaps++;
+                        Assert.GreaterOrEqual(delta - stage0, DeterministicScorePlanner.ScoreEvent(3 * template.PointsPerCell, 1),
+                            "a second stage clears at least three cells at combo depth 1");
+                    }
+                    replaySnapshots.Add(replay.BoardSnapshot());
                 }
+                Assert.GreaterOrEqual(cascadeSwaps, 1, "seed " + seed + " must exercise at least one multi-stage cascade");
+                Assert.AreEqual(ExpectedScores[seed], live.Score, "exact score for seed " + seed + " actual " + live.Score);
                 CollectionAssert.AreEqual(liveSnapshots, replaySnapshots);
                 Assert.AreEqual(live.StateHash(), replay.StateHash());
                 Assert.AreEqual(live.RunId, replay.RunId);
@@ -501,7 +583,7 @@ namespace Match3.Engine.Demo.Tests
                 Assert.AreNotEqual(live.RunId, otherRun.RunId);
                 Assert.AreNotEqual(live.StateHash(), otherRun.StateHash());
 
-                log.Append(seed).Append("|score=").Append(live.Score).Append("|turns=").Append(live.Turns)
+                log.Append(seed).Append("|cascadeSwaps=").Append(cascadeSwaps).Append("|score=").Append(live.Score).Append("|turns=").Append(live.Turns)
                     .Append("|end=").Append(live.EndReason).Append("|swaps=")
                     .Append(string.Join(";", swaps.Select(s => s.From + ">" + s.To))).Append("|boards=")
                     .Append(string.Join(";", liveSnapshots)).Append('\n');
@@ -518,33 +600,38 @@ namespace Match3.Engine.Demo.Tests
             RequirePlaceholder(profileId);
             var sdk = Sdk();
             var log = new StringBuilder();
+            var fails = new List<string>();
             var board = Shape();
             var bad = new Dictionary<BoardPosition, string>(board) { [P(0, 0)] = "E" };
-            Assert.Throws<ArgumentException>(() => sdk.GetSdkMatchRuns(bad));
+            Expect<ArgumentException>(fails, () => sdk.GetSdkMatchRuns(bad));
             var incomplete = new Dictionary<BoardPosition, string>(board);
             incomplete.Remove(P(6, 6));
-            Assert.Throws<ArgumentException>(() => sdk.FindRealLegalMoves(incomplete));
-            Assert.Throws<NotSupportedException>(() => new NeutralSdkSnapshotValidator(
+            Expect<ArgumentException>(fails, () => sdk.FindRealLegalMoves(incomplete));
+            Expect<NotSupportedException>(fails, () => new NeutralSdkSnapshotValidator(
                 new BoardTopology(3, 3, holes: new[] { P(1, 1) })));
-            Assert.Throws<ArgumentException>(() => new MatchRunProjection(MatchRunAxis.Horizontal, "A", new[] { P(0, 0), P(0, 1) }));
-            Assert.Throws<ArgumentException>(() => new MatchRunProjection(MatchRunAxis.Horizontal, "A", new[] { P(0, 0), P(0, 1), P(0, 3) }));
-            Assert.Throws<ArgumentOutOfRangeException>(() => new SeededRandom(0u));
-            Assert.Throws<ArgumentException>(() => new BoardTopology(3, 3, holes: new[] { P(1, 1) }, locked: new[] { P(1, 1) }));
-            Assert.Throws<ArgumentException>(() => new ReplayStep(1, P(0, 0), P(1, 1), ReplayCodec.BoardHash("x")));
-            Assert.Throws<ArgumentException>(() => new ReplayTrace(profileId.ToLowerInvariant(), ReplayCodec.BoardHash("c"), 1u, new ReplayStep[0]));
+            Expect<ArgumentException>(fails, () => new MatchRunProjection(MatchRunAxis.Horizontal, "A", new[] { P(0, 0), P(0, 1) }));
+            Expect<ArgumentException>(fails, () => new MatchRunProjection(MatchRunAxis.Horizontal, "A", new[] { P(0, 0), P(0, 1), P(0, 3) }));
+            Expect<ArgumentOutOfRangeException>(fails, () => new SeededRandom(0u));
+            Expect<ArgumentException>(fails, () => new BoardTopology(3, 3, holes: new[] { P(1, 1) }, locked: new[] { P(1, 1) }));
+            Expect<ArgumentException>(fails, () => new ReplayStep(1, P(0, 0), P(1, 1), ReplayCodec.BoardHash("x")));
+            Expect<ArgumentException>(fails, () => new ReplayTrace(profileId.ToLowerInvariant(), ReplayCodec.BoardHash("c"), 1u, new ReplayStep[0]));
             var lockedTopology = new BoardTopology(2, 2, locked: new[] { P(0, 0) }, occupants: new[] { new BoardOccupant(P(0, 0), "A") });
-            Assert.Throws<InvalidOperationException>(() => WeightedRefillPlanner.Plan(lockedTopology,
+            Expect<InvalidOperationException>(fails, () => WeightedRefillPlanner.Plan(lockedTopology,
                 new Dictionary<BoardPosition, string> { [P(0, 0)] = "B" }, new[] { new WeightedContent("A", 1) }, new SeededRandom(1u)));
-            Assert.Throws<ArgumentException>(() => new GameProfile("Coral", "placeholder.coral", ProfileAgeRule.General, ProfileContentChannel.Development));
+            Expect<ArgumentException>(fails, () => new GameProfile("Coral", "placeholder.coral", ProfileAgeRule.General, ProfileContentChannel.Development));
 
             // A replay log with a time-reversed input is a protocol violation, never a silently different run.
             var template = ClassicTemplate();
             var live = Run(profileId, template, 20261214u, out _);
             var reversed = live.Inputs.ToList();
             reversed.Insert(2, ModeInput.Of(ModeInputKind.Tick, 0));
-            Assert.Throws<FormatException>(() => ModeSession.Replay(profileId, template, 20261214u,
+            Expect<FormatException>(fails, () => ModeSession.Replay(profileId, template, 20261214u,
                 AlternativeModesEditModeTests.Start, reversed, AlternativeModesEditModeTests.Sdk(template)));
-            log.Append("negatives=13\n");
+            // Exactly 12 distinct fail-closed rejections; the digest covers each exception type, normalized message and
+            // parameter name, so a rejection that changes kind or reason (not just one that stops throwing) is caught.
+            Assert.AreEqual(12, fails.Count);
+            Assert.AreEqual(12, fails.Distinct().Count());
+            Log(log, "negatives", fails);
 
             Finish("M24_001_08_InvalidInputsFailClosed", profileId, "20261214", log, Golden.FailClosed);
         }
@@ -563,6 +650,50 @@ namespace Match3.Engine.Demo.Tests
             return ModeSession.Start(AlternativeModesEditModeTests.ProfileFor(GameModeKind.Classic, profileId), template,
                 seed, AlternativeModesEditModeTests.Start, AlternativeModesEditModeTests.Sdk(template),
                 AlternativeModesEditModeTests.Flag(GameModeKind.TimeAttack, true, profileId), FeatureFlagPolicy.Default).Board;
+        }
+
+        /// <summary>Independent re-implementation of the documented refill contract: xorshift32 (13/17/5), unbiased
+        /// rejection below (2^32 - total) % total, then cumulative weight selection in catalog order.</summary>
+        private static string[] RefillOracle(uint seed, IReadOnlyList<WeightedContent> catalog, int count)
+        {
+            var state = seed;
+            var total = (uint)catalog.Sum(x => x.Weight);
+            var threshold = unchecked((0u - total) % total);
+            var result = new string[count];
+            for (var i = 0; i < count; i++)
+            {
+                uint x;
+                do
+                {
+                    x = state;
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    state = x;
+                } while (x < threshold);
+                var roll = (int)(x % total);
+                var cumulative = 0;
+                foreach (var item in catalog)
+                {
+                    cumulative += item.Weight;
+                    if (roll < cumulative) { result[i] = item.ContentId; break; }
+                }
+            }
+            return result;
+        }
+
+        private static void AssertCells(IReadOnlyDictionary<BoardPosition, string> actual, params string[] expected) =>
+            CollectionAssert.AreEquivalent(expected, actual.Select(x => x.Key.Row + ":" + x.Key.Column + "=" + x.Value).ToArray());
+
+        private static void Expect<T>(List<string> fails, TestDelegate action) where T : Exception
+        {
+            var e = Assert.Throws<T>(action);
+            var message = (e.Message ?? string.Empty).Replace("\r", string.Empty).Split('\n')[0];
+            // Mono and CoreCLR format the parameter suffix differently; keep the reason and the parameter name only.
+            var suffix = message.IndexOf(" (Parameter '", StringComparison.Ordinal);
+            if (suffix >= 0) message = message.Substring(0, suffix);
+            var param = e is ArgumentException argument ? argument.ParamName ?? string.Empty : string.Empty;
+            fails.Add((fails.Count + 1) + ":" + typeof(T).Name + ":" + message.Trim() + ":" + param);
         }
 
         private static NeutralSdkSnapshotValidator Sdk() => new NeutralSdkSnapshotValidator(new BoardTopology(N, N));
@@ -701,7 +832,9 @@ namespace Match3.Engine.Demo.Tests
         {
             var receipt = string.Join("|", ReceiptSchema, "case=" + caseName, "profile=" + profileId,
                 "engineApi=" + EngineCompatibility.Api, "sdk=" + AlternativeModesEditModeTests.SdkPin,
-                "sha=" + SourceInfo.HeadSha(), "seeds=" + seeds, "digest=" + digest);
+                "sha=" + SourceInfo.HeadSha(), "tree=" + SourceInfo.Tree.Value.State,
+                "gen=" + SourceInfo.Tree.Value.UnityGenerated, "src=" + SourceInfo.Tree.Value.SourceHash,
+                "seeds=" + seeds, "digest=" + digest);
             Assert.Pass(receipt);
         }
 
@@ -764,6 +897,91 @@ namespace Match3.Engine.Demo.Tests
                     return "UNKNOWN";
                 }
                 catch (Exception) { return "UNKNOWN"; }
+            }
+
+            public sealed class TreeInfo
+            {
+                public string State = "UNKNOWN";
+                public int UnityGenerated;
+                public string SourceHash = "UNKNOWN";
+            }
+
+            public static readonly Lazy<TreeInfo> Tree = new Lazy<TreeInfo>(ReadTree);
+
+            // Unity itself re-serializes these on editor start; they are reported (gen=) but are not source edits.
+            private static readonly string[] UnityGeneratedPrefixes = { "Assets/AddressableAssetsData/", "ProjectSettings/" };
+
+            /// <summary>tree=clean only if `git status --porcelain` lists nothing except untracked ServerData/ and Unity's
+            /// own modifications of AddressableAssetsData/ProjectSettings. src= hashes every working-tree .cs/.asmdef under
+            /// the engine package and Match3Demo plus Packages/manifest.json (CRLF normalized), so the assert script can
+            /// recompute it from the expected commit and prove the tested code is that commit's code.</summary>
+            private static TreeInfo ReadTree()
+            {
+                var info = new TreeInfo();
+                try
+                {
+                    var root = RepositoryRoot();
+                    if (root == null) return info;
+                    info.SourceHash = SourceHash(root);
+                    var psi = new System.Diagnostics.ProcessStartInfo("git",
+                        "--no-optional-locks -C \"" + root + "\" status --porcelain=v1 --untracked-files=all")
+                    {
+                        UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true
+                    };
+                    using (var process = System.Diagnostics.Process.Start(psi))
+                    {
+                        var output = process.StandardOutput.ReadToEnd();
+                        process.StandardError.ReadToEnd();
+                        if (!process.WaitForExit(30000) || process.ExitCode != 0) return info;
+                        var dirty = false;
+                        foreach (var raw in output.Replace("\r", string.Empty).Split('\n'))
+                        {
+                            if (raw.Length == 0) continue;
+                            if (raw.Length < 4) { dirty = true; continue; }
+                            var status = raw.Substring(0, 2);
+                            var path = raw.Substring(3).Trim('"');
+                            if (status == "??" && path.StartsWith("ServerData/", StringComparison.Ordinal)) continue;
+                            if (status == " M" && UnityGeneratedPrefixes.Any(x => path.StartsWith(x, StringComparison.Ordinal)))
+                            {
+                                info.UnityGenerated++;
+                                continue;
+                            }
+                            dirty = true;
+                        }
+                        info.State = dirty ? "dirty" : "clean";
+                    }
+                }
+                catch (Exception) { info.State = "UNKNOWN"; }
+                return info;
+            }
+
+            public static string SourceHash(string root)
+            {
+                var files = new List<string>();
+                foreach (var dir in new[] { "Packages/com.match3.engine", "Assets/Match3Demo" })
+                {
+                    var full = Path.Combine(root, dir);
+                    if (!Directory.Exists(full)) return "UNKNOWN";
+                    files.AddRange(Directory.GetFiles(full, "*", SearchOption.AllDirectories)
+                        .Where(f => f.EndsWith(".cs", StringComparison.Ordinal) || f.EndsWith(".asmdef", StringComparison.Ordinal))
+                        .Select(f => f.Substring(root.Length + 1).Replace('\\', '/')));
+                }
+                files.Add("Packages/manifest.json");
+                var b = new StringBuilder();
+                using (var sha = SHA256.Create())
+                {
+                    foreach (var rel in files.OrderBy(x => x, StringComparer.Ordinal))
+                    {
+                        var bytes = File.ReadAllBytes(Path.Combine(root, rel));
+                        var normalized = new List<byte>(bytes.Length);
+                        for (var i = 0; i < bytes.Length; i++)
+                            if (!(bytes[i] == (byte)'\r' && i + 1 < bytes.Length && bytes[i + 1] == (byte)'\n'))
+                                normalized.Add(bytes[i]);
+                        b.Append(rel).Append('\0')
+                            .Append(string.Concat(sha.ComputeHash(normalized.ToArray()).Select(x => x.ToString("x2")))).Append('\n');
+                    }
+                    return string.Concat(sha.ComputeHash(Encoding.UTF8.GetBytes(b.ToString())).Select(x => x.ToString("x2")));
+                }
             }
 
             private static string Hex(string value) =>
