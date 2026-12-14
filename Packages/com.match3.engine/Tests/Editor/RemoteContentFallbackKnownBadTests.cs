@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 using Match3.Engine.Runtime;
 using NUnit.Framework;
 
-namespace Match3.Engine.Tests
+namespace Match3.Engine.Tests.Editor
 {
     // ENG-M11-007 rollback / ENG-M11-006 offline fallback: QA-found defect (LFX-M10-009 Engine drill). A newer signed
     // release that disables (or carries a signed correction for) a level the previous release still serves makes that
