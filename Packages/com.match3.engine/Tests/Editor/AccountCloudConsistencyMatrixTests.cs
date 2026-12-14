@@ -50,7 +50,7 @@ namespace Match3.Engine.Tests.Editor
         // [eligible, Wonder_Pop] digests per case.
         private static class Golden
         {
-            public const string SharedStores = "0c563a198a7d024dd22ea9341df875865b77738138af0701a3a2ec91cc2a70ad";
+            public const string SharedStores = "fd9da11195874db2917272d0dc051ff9c54860d81e0993f728ff5aac1a7d9b6c";
             public static readonly string[] DeletionGateAgreement =
                 { "d9933cce5f800ebddfd84377c7a7d3d0915efd78108eed92b04e198d2f7c5a75", "5be04c38acdd360b9ab10e629607c5cb4806eefcb2b826c30b1f684b622bd312" };
             public const string Coverage = "6cba37447cbe19af1d026ec7bf6583e8bd0bcc9db104436ccae8acfbd5e836d1";
@@ -373,8 +373,12 @@ namespace Match3.Engine.Tests.Editor
                 Assert.AreEqual(Parse(ch.CloudFinal).RewardLedgerSnapshot, ch.ExportLedger);
                 AssertFinal(Parse(ch.ExportDocument));
                 Assert.AreEqual("win=applied;queue=queued", ch.PendingAtDeletion, "one diff is still queued on a device");
-                StringAssert.Contains(",queued=4,", ch.StoresBeforeDeletion,
-                    "device a's unsynced diff and device a2's pending diff (entry + payload each) exist before deletion");
+                // QA N3: every store count before deletion, explicitly (queued=4: device a's unsynced diff and device a2's
+                // pending diff, entry + payload each).
+                Assert.AreEqual("docs=8,ledgers=8,tx=51,tokens=10,local=11,queued=4,guests=11,revisions=11,migrations=5,links=1",
+                    ch.StoresBeforeDeletion, "store counts before deletion");
+                Assert.AreEqual("docs=0,ledgers=0,tx=0,tokens=0,local=0,queued=0,guests=0,revisions=0,migrations=0,links=0",
+                    ch.StoresAfterDeletion, "store counts after deletion");
                 Assert.AreEqual("devices=11,cloud_branches=8", ch.PurgeScope, "every device object and cloud branch is in scope");
                 Assert.AreEqual("delete=True:;confirm=True", ch.DeletionGate);
                 Assert.AreEqual("unconfirmed=kept:" + ch.StoresBeforeDeletion, ch.Unconfirmed, "no confirmation, nothing removed");
@@ -450,12 +454,21 @@ namespace Match3.Engine.Tests.Editor
             foreach (var type in new[] { typeof(IdempotencyLedger), typeof(CloudSaveLog), typeof(LinkAuditLog), typeof(MigrationAuditLog),
                          typeof(GuestIdentityStore), typeof(SaveRevisionLog) })
             {
-                var methods = type.GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance |
-                                              System.Reflection.BindingFlags.DeclaredOnly)
-                    .Where(m => !m.IsSpecialName).Select(m => m.Name).Distinct().OrderBy(n => n, StringComparer.Ordinal).ToList();
-                Assert.IsFalse(methods.Any(n => n.StartsWith("Remove", StringComparison.Ordinal) || n.StartsWith("Delete", StringComparison.Ordinal) ||
-                                               n.StartsWith("Purge", StringComparison.Ordinal) || n.StartsWith("Forget", StringComparison.Ordinal)),
-                    type.Name + " has a per-entry purge API now; update this control: " + string.Join(",", methods));
+                // QA N1: every public method, instance AND static, every overload (full signature, not just the name).
+                var all = type.GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance |
+                                          System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.DeclaredOnly)
+                    .Where(m => !m.IsSpecialName).ToList();
+                var methods = all.Select(m => (m.IsStatic ? "static " : "") + m.Name + "(" +
+                                              string.Join(",", m.GetParameters().Select(x => x.ParameterType.Name)) + ")")
+                    .OrderBy(n => n, StringComparer.Ordinal).ToList();
+                var purgePrefixes = new[] { "Remove", "Delete", "Purge", "Forget", "Erase", "Wipe", "Reset", "Evict", "Drop", "Prune", "Revoke" };
+                var perEntry = all.Where(m => purgePrefixes.Any(x => m.Name.StartsWith(x, StringComparison.Ordinal)) ||
+                                              (m.Name.StartsWith("Clear", StringComparison.Ordinal) && m.GetParameters().Length != 0))
+                    .Select(m => m.Name).ToList();
+                CollectionAssert.IsEmpty(perEntry, type.Name + " has a per-entry or per-player purge API now; update this control: " +
+                                                   string.Join(",", methods));
+                Assert.AreEqual(1, all.Count(m => m.Name == "Clear" && !m.IsStatic && m.GetParameters().Length == 0),
+                    type.Name + ": the only purge is the parameterless instance Clear()");
                 apis.Add(type.Name + "=" + string.Join(",", methods));
             }
             var outcomes = new List<string>();
@@ -464,26 +477,34 @@ namespace Match3.Engine.Tests.Editor
                 var tx = new IdempotencyLedger();
                 Assert.IsTrue(tx.TryRecord(TransactionId.FromExisting("p1-tx", game, "offline_queue")));
                 Assert.IsTrue(tx.TryRecord(TransactionId.FromExisting("p2-tx", game, "offline_queue")));
+                Assert.AreEqual(2, tx.Count, "both players' transactions are recorded before the purge");
                 tx.Clear(); // deleting player 1
+                Assert.IsFalse(tx.IsRecorded("p1-tx"));
                 Assert.IsFalse(tx.IsRecorded("p2-tx"), "player 2's transaction record is wiped as well");
 
                 var tokens = new CloudSaveLog();
                 tokens.Record(CloudSaveToken.Create(game, CloudSaveSlot.CloudPrimary, "p1-token-hash"), true, "Eligible");
                 tokens.Record(CloudSaveToken.Create(game, CloudSaveSlot.CloudPrimary, "p2-token-hash"), true, "Eligible");
+                Assert.AreEqual(2, tokens.Count, "both players' token records exist before the purge");
                 tokens.Clear();
                 Assert.AreEqual(0, tokens.Count, "player 2's token record is wiped as well");
+                Assert.IsFalse(tokens.HasEntry(game));
 
                 var links = new LinkAuditLog();
                 links.Record(LinkRequest.Create(game, "guest-p1", "account-p1"), true, "UserConfirmedLink");
                 links.Record(LinkRequest.Create(game, "guest-p2", "account-p2"), true, "UserConfirmedLink");
+                Assert.AreEqual(2, links.Count, "both players' link audit entries exist before the purge");
                 links.Clear();
-                Assert.AreEqual(0, links.Count);
+                Assert.AreEqual(0, links.Count, "player 2's link audit entry is wiped as well");
+                Assert.IsFalse(links.HasEntry(game));
 
                 var migrations = new MigrationAuditLog();
                 migrations.Record(MigrationContext.Create(game, MigrationTrigger.NewDevice, "device-p1"), true, "RestoredFromCloud");
                 migrations.Record(MigrationContext.Create(game, MigrationTrigger.NewDevice, "device-p2"), true, "RestoredFromCloud");
+                Assert.AreEqual(2, migrations.Count, "both players' migration audit entries exist before the purge");
                 migrations.Clear();
-                Assert.AreEqual(0, migrations.Count);
+                Assert.AreEqual(0, migrations.Count, "player 2's migration audit entry is wiped as well");
+                Assert.IsFalse(migrations.HasEntry(game));
 
                 var guests = new GuestIdentityStore();
                 guests.Store(new GuestIdentity(game, "guest-p1", false));

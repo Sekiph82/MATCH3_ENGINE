@@ -55,7 +55,7 @@ SINGLE_PINS = {
          "profiles=5,policies=shipped,store_restore=ON_HOLD,premium_balance=ON_HOLD"),
     # control: Clear() is the only purge API and wipes a second player too (documented hazard, not a fix)
     "M24_005_07_SharedRuntimeStoresHaveNoPerPlayerPurge":
-        ("0c563a198a7d024dd22ea9341df875865b77738138af0701a3a2ec91cc2a70ad",
+        ("fd9da11195874db2917272d0dc051ff9c54860d81e0993f728ff5aac1a7d9b6c",
          "per_player_purge_api=none,clear_wipes_other_player=4,keyed_by_game_overwrite=2"),
 }
 # case -> (eligible digest, Wonder_Pop digest); also pinned inside the fixture.
