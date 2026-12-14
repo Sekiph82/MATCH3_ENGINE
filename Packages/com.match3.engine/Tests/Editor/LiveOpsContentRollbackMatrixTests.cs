@@ -39,10 +39,10 @@ namespace Match3.Engine.Tests.Editor
         {
             public const string Coverage = "b11dd9d00963652250e3c842e039706cc2e1eb0d1d636a751a38f091a03f31c7";
             public const string Accept = "dedf078857f0f17bbeb6b14f18bb03de6d7db38ec3f53200de97b2ae93c79d30";
-            public const string Tamper = "e12753bc6c84cbb4a1c8fcb24521b17ced2c1ce2221e6d177da0a4b7e04c8ba0";
+            public const string Tamper = "0a513beaf9439d9d363e53cf2a9b5ec199b5236834ac13e71caa12bc618a2357";
             public const string Rollback = "dc5904772323ebdf174119ab361f6faaaf111e581704820461c6dcb63ac51785";
             public const string Offline = "89c45e7bb91cc7f72c3607febbc38c7ac3646e03c7948cf3f167dd514e7f2d91";
-            public const string Expiry = "67ee8a1e1a0a42e97b94c797fd1e0168ddd5d0359ced8f11e1639e5d2ba7a948";
+            public const string Expiry = "30a7cd527108ee9568c10381af617cd9ddff30427c7ab599828a0a7bfd6ba5b6";
             public const string KillSwitch = "41abbb51ac39903062c469ab37a591551827a2b7aad21fc76479346732e312f6";
             public const string FailClosed = "9df847aa8f142d8935cc175c9ca7d502977bfaf77ceedea98fe36fa70094d5c4";
         }
@@ -180,26 +180,48 @@ namespace Match3.Engine.Tests.Editor
             Reject("garbage-signature-block", op2.BundleText, "{\"format\":", R.MalformedSignatureBlock);
             Log(log, "config", outcomes);
 
+            // Client update flow per attempt: stage (verify) then promote. A rejected attempt must leave the client on the
+            // previously verified pack; the positive control below proves the same flow does move the state when staging
+            // succeeds, so the unchanged-state checks are not vacuous.
             var packOutcomes = new List<string>();
             var v1 = StagePack(game, 1, "v1", PackBytes("v1"));
             var state = RemoteReleasePlanner.Promote(EmptyPackState(game), v1).Result;
-            void RejectPack(string name, Func<RemoteVerifiedRelease> stage)
+            void RejectPack(string name, string expectedReason, Func<RemoteVerifiedRelease> stage)
             {
-                var e = Assert.Throws<InvalidOperationException>(() => stage(), name);
-                Assert.AreSame(v1, RemoteReleasePlanner.SelectOffline(state, null), name + " keeps the verified active pack");
-                packOutcomes.Add(name + "=" + e.Message.Replace("\r", string.Empty).Split('\n')[0].Trim());
+                var after = ApplyPackUpdate(state, stage, out var reason);
+                Assert.AreEqual(expectedReason, reason, name + " rejection reason");
+                Assert.AreSame(v1, after.Active, name + " keeps the verified active pack");
+                Assert.IsNull(after.PreviousValid, name + " adds no previous-valid entry");
+                Assert.AreEqual(1, after.HighestSequence, name + " does not advance the sequence");
+                Assert.AreSame(v1, RemoteReleasePlanner.SelectOffline(after, null), name + " offline still serves v1");
+                packOutcomes.Add(name + "=" + reason);
             }
 
             var m2 = PackManifest(game, 2, "v2", PackBytes("v2"));
-            RejectPack("corrupted-bytes", () => Stage(game, m2, Sign(PackSigner, m2), Files(PackBytes("v2-corrupt"))));
-            RejectPack("rogue-rsa-signature", () => Stage(game, m2, Sign(RoguePackSigner, m2), Files(PackBytes("v2"))));
-            RejectPack("missing-file", () => Stage(game, m2, Sign(PackSigner, m2), new Dictionary<string, byte[]>()));
-            RejectPack("extra-file", () => Stage(game, m2, Sign(PackSigner, m2), new Dictionary<string, byte[]>
-                { ["levels/pack.json"] = PackBytes("v2"), ["levels/evil.dll"] = new byte[] { 0x4d, 0x5a } }));
-            RejectPack("revoked-pack-key", () => Stage(game, m2, Sign(PackSigner, m2), Files(PackBytes("v2")),
-                trust: PackTrust(PackSigner, revoked: true)));
+            RejectPack("corrupted-bytes", "Missing/corrupted staged payload: levels/pack.json",
+                () => Stage(game, m2, Sign(PackSigner, m2), Files(PackBytes("v2-corrupt"))));
+            RejectPack("rogue-rsa-signature", "Manifest RSA-SHA256 verification failed.",
+                () => Stage(game, m2, Sign(RoguePackSigner, m2), Files(PackBytes("v2"))));
+            RejectPack("missing-file", "Incomplete/extra or unsafe staged content paths.",
+                () => Stage(game, m2, Sign(PackSigner, m2), new Dictionary<string, byte[]>()));
+            RejectPack("extra-file", "Incomplete/extra or unsafe staged content paths.",
+                () => Stage(game, m2, Sign(PackSigner, m2), new Dictionary<string, byte[]>
+                    { ["levels/pack.json"] = PackBytes("v2"), ["levels/evil.dll"] = new byte[] { 0x4d, 0x5a } }));
+            RejectPack("revoked-pack-key", "Signing key missing, expired or revoked.",
+                () => Stage(game, m2, Sign(PackSigner, m2), Files(PackBytes("v2")), trust: PackTrust(PackSigner, revoked: true)));
             var foreignManifest = PackManifest(other, 2, "v2", PackBytes("v2"));
-            RejectPack("other-title-pack", () => Stage(game, foreignManifest, Sign(PackSigner, foreignManifest), Files(PackBytes("v2"))));
+            RejectPack("other-title-pack", "Manifest game/platform/channel/version/time incompatible.",
+                () => Stage(game, foreignManifest, Sign(PackSigner, foreignManifest), Files(PackBytes("v2"))));
+
+            RemoteVerifiedRelease v2 = null;
+            var control = ApplyPackUpdate(state, () => v2 = Stage(game, m2, Sign(PackSigner, m2), Files(PackBytes("v2"))),
+                out var controlReason);
+            Assert.AreEqual("patch.verified_ready", controlReason, "positive control: a valid v2 is applied by the same flow");
+            Assert.AreSame(v2, control.Active);
+            Assert.AreSame(v1, control.PreviousValid);
+            Assert.AreEqual(2, control.HighestSequence);
+            packOutcomes.Add("control=" + controlReason + ":active=" + control.Active.Manifest.ReleaseId + ":prev=" +
+                             control.PreviousValid.Manifest.ReleaseId);
             Log(log, "pack", packOutcomes);
             Finish("M24_006_02_TamperedOrUntrustedReleasesAreRejectedAndLastKnownGoodStays", game, log, Golden.Tamper);
         }
@@ -327,7 +349,7 @@ namespace Match3.Engine.Tests.Editor
             var eventManifest = PackManifest(game, 1, "event-w51", PackBytes("event"), "events/w51.json");
             var sig = Sign(PackSigner, eventManifest);
             var files = new Dictionary<string, byte[]> { ["events/w51.json"] = PackBytes("event") };
-            foreach (var now in new[] { PackFrom - 1, PackFrom, PackUntil - 1, PackUntil })
+            foreach (var now in new[] { PackFrom - 1, PackFrom, PackUntil - 1, PackUntil, PackUntil + 1 })
             {
                 bool within;
                 try
@@ -335,7 +357,12 @@ namespace Match3.Engine.Tests.Editor
                     Stage(game, eventManifest, sig, files, now);
                     within = true;
                 }
-                catch (InvalidOperationException) { within = false; }
+                catch (InvalidOperationException e)
+                {
+                    within = false;
+                    Assert.AreEqual("Manifest game/platform/channel/version/time incompatible.",
+                        e.Message.Replace("\r", string.Empty).Split('\n')[0].Trim(), "expiry reason at " + now);
+                }
                 Assert.AreEqual(now >= PackFrom && now < PackUntil, within, "event window at " + now);
                 var hasFallback = ChallengeEventRecord.Create(game, ChallengeEventType.SeasonalContent, within, true, false);
                 var noFallback = ChallengeEventRecord.Create(game, ChallengeEventType.SeasonalContent, within, false, false);
@@ -571,6 +598,24 @@ namespace Match3.Engine.Tests.Editor
         {
             var manifest = PackManifest(game, sequence, release, payload);
             return Stage(game, manifest, Sign(PackSigner, manifest), Files(payload));
+        }
+
+        /// <summary>One client pack update: verify/stage, then promote. A rejection returns the unchanged state and the
+        /// stager's or planner's first message line; success returns the promoted state and its status key.</summary>
+        private static RemoteReleaseState ApplyPackUpdate(RemoteReleaseState state, Func<RemoteVerifiedRelease> stage,
+            out string reason)
+        {
+            try
+            {
+                var plan = RemoteReleasePlanner.Promote(state, stage());
+                reason = plan.StatusKey;
+                return plan.Result;
+            }
+            catch (InvalidOperationException e)
+            {
+                reason = e.Message.Replace("\r", string.Empty).Split('\n')[0].Trim();
+                return state;
+            }
         }
 
         private static RemoteReleaseState EmptyPackState(string game) =>
