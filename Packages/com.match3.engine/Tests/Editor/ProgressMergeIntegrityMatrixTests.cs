@@ -330,6 +330,12 @@ namespace Match3.Engine.Tests.Editor
             var l = Reledger(a, shared);
             var r = Reledger(b, Copy(shared));
             var both = Merge(game, l, r, graph, catalog);
+            // The existing exactly-once ledger merge itself (in memory, before any snapshot round trip).
+            var direct = RewardLedger.Merge(shared, Copy(shared));
+            Assert.IsTrue(direct.Succeeded, direct.Reason);
+            Assert.AreEqual(0, direct.ConflictedKeys.Count);
+            Assert.AreEqual(20, direct.Ledger.Balance(CurrencyType.Coins), "RewardLedger.Merge counts a shared key once");
+            Assert.AreEqual(4, direct.Ledger.Balance(CurrencyType.Boosters));
 
             // The same first clear granted on each device at a different time (same amounts/reference): one grant, the
             // earliest grant time kept (RewardLedger payload identity excludes the grant time).

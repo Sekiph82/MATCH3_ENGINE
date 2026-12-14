@@ -49,6 +49,7 @@ namespace Match3.Engine.Runtime.Identity
         public const string LedgerInvalid = "LedgerInvalid";
         public const string LedgerOwnerMismatch = "LedgerOwnerMismatch";
         public const string GrantConflict = "GrantConflict";
+        public const string LedgerBalanceMismatch = "LedgerBalanceMismatch";
     }
 
     /// <summary>One canonical, strictly parsed save document of a player's progress for one title.</summary>
@@ -294,11 +295,16 @@ namespace Match3.Engine.Runtime.Identity
             var ledger = RewardLedger.Merge(la.Ledger, lb.Ledger);
             if (!ledger.Succeeded) return ProgressMergeResult.Manual(ledger.Reason);
             if (ledger.ConflictedKeys.Count > 0) return ProgressMergeResult.Manual(ProgressMergeReasons.GrantConflict);
+            // Exactly-once cross-check: the merged balances must equal the balances rebuilt from the merged grant keys.
+            var mergedSnapshot = ledger.Ledger.ToSnapshot();
+            var rebuilt = RewardLedger.FromSnapshot(mergedSnapshot);
+            if (!rebuilt.Succeeded || RewardLedger.KnownAssets.Any(asset => rebuilt.Ledger.Balance(asset) != ledger.Ledger.Balance(asset)))
+                return ProgressMergeResult.Manual(ProgressMergeReasons.LedgerBalanceMismatch);
 
             var later = a.BaseRevision >= b.BaseRevision ? a : b;
             return ProgressMergeResult.Success(new ProgressSaveState(gameId, a.PlayerId, Math.Max(a.Revision, b.Revision),
                 later.BaseRevision, a.SavedUtc >= b.SavedUtc ? a.SavedUtc : b.SavedUtc, later.BaseSavedUtc, unlocks,
-                collection, ledger.Ledger.ToSnapshot()));
+                collection, mergedSnapshot));
         }
 
         private static string CheckClock(ProgressSaveState a, ProgressSaveState b, TrustedUtcAnchor anchor)
