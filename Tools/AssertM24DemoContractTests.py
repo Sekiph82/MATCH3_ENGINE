@@ -70,8 +70,8 @@ DIGESTS = {
         ("cd52f8eb735a922a606a0710b98cbed8fa054dc7c7e253e0b0ca71dd9d63ec2c",
          "cd52f8eb735a922a606a0710b98cbed8fa054dc7c7e253e0b0ca71dd9d63ec2c"),
     "M24_009_02_HomeWorldChapterLevelResultsFlow":
-        ("09ccf810c83febda22a1f9676ac49c645b4d6b41cf0eb3179ac7c0ea2cf88d3e",
-         "09ccf810c83febda22a1f9676ac49c645b4d6b41cf0eb3179ac7c0ea2cf88d3e"),
+        ("af6570d7b7835a4f33619f848b402c1fabcdd0627abeb6118a6c145cc422b57f",
+         "af6570d7b7835a4f33619f848b402c1fabcdd0627abeb6118a6c145cc422b57f"),
     "M24_009_03_OneToThreeStarsFirstClearAndUnlock":
         ("4b3320aad84737c65dc91a88270564a0d48340f8feeecfd13922570b686a386f",
          "4b3320aad84737c65dc91a88270564a0d48340f8feeecfd13922570b686a386f"),
@@ -79,13 +79,14 @@ DIGESTS = {
         ("79126fab4d9d85a991c731e33f06207a119c26115788885dc9cb673b91a28e94",
          "79126fab4d9d85a991c731e33f06207a119c26115788885dc9cb673b91a28e94"),
     "M24_009_05_DemoFlowNeedsNoAdsOrIapAndPacksCarryNoMonetization":
-        ("1b22fe01fdccb140b3713cd563b98d65cc68db9239e1205583bed9d70072f219",
-         "805a407940c569697d470975cd7733833bf2b611080b1c55f13714e38b78f81f"),
+        ("020fcb0e6cfe72988a7e7434637a7ad9ffbb6180a2a2e9fc57f9bd129629f8d8",
+         "380b1308434add491936a16a364096fb40b58673d225f676f58167a5ed77f2d2"),
     "M24_009_06_EndToEndDemoIsDeterministic":
         ("55c81a361d3ea578806e5b614ec604429bd35a9f654c25b698428fc9851d055c",
          "55c81a361d3ea578806e5b614ec604429bd35a9f654c25b698428fc9851d055c"),
 }
-_FLOW = "routes=22,levels=6,illegal_refused=7,route_replay=noop,route_rebind=refused,nav_checks_unlock=false"
+_FLOW = ("routes=22,levels=6,illegal_refused=6,graph_refused=1,route_replay=noop,route_rebind=refused,"
+         "nav_checks_unlock=false")
 _PACK = ("accepted=8,digest_verified=8,foreign_game=GameMismatch,tamper=DigestMismatch,applied_on_reject=0,"
          "replay=Unchanged,chapter_field=UnknownPayloadField")
 _STARS = ("stars=0_1_1_2_3,first_clear_once=true,record_only_improves=true,star_gate=2,refused=4,"
@@ -99,8 +100,9 @@ INVARIANTS = {
     "M24_009_03_OneToThreeStarsFirstClearAndUnlock": (_STARS, _STARS),
     "M24_009_04_TasksDailyAndEconomyGrantExactlyOnce": (_TASKS, _TASKS),
     "M24_009_05_DemoFlowNeedsNoAdsOrIapAndPacksCarryNoMonetization":
-        ("ads_gate=not_called_by_demo,iap=IapPurchasesRestricted,recovery_ad=RecoveryOfferDisabled,ledger=soft_only,"
-         "demo_complete=true",
+        # the gate permits adult + consent (as classified in ENG-M24-011) but nothing is activated
+        ("ads_gate=permits_adult_consent,ads_activated=false,ads_gate_called_by_demo=false,iap=IapPurchasesRestricted,"
+         "recovery_ad=RecoveryOfferDisabled,ledger=soft_only,demo_complete=true",
          "ads=WonderPopExcluded,iap=WonderPopIapProhibited,recovery_ad=RecoveryOfferDisabled,ledger=soft_only,"
          "demo_complete=true"),
     "M24_009_06_EndToEndDemoIsDeterministic": (_E2E, _E2E),

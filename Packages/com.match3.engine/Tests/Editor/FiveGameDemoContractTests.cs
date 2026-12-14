@@ -54,13 +54,13 @@ namespace Match3.Engine.Tests.Editor
             public static readonly string[] Pack =
                 { "cd52f8eb735a922a606a0710b98cbed8fa054dc7c7e253e0b0ca71dd9d63ec2c", "cd52f8eb735a922a606a0710b98cbed8fa054dc7c7e253e0b0ca71dd9d63ec2c" };
             public static readonly string[] Flow =
-                { "09ccf810c83febda22a1f9676ac49c645b4d6b41cf0eb3179ac7c0ea2cf88d3e", "09ccf810c83febda22a1f9676ac49c645b4d6b41cf0eb3179ac7c0ea2cf88d3e" };
+                { "af6570d7b7835a4f33619f848b402c1fabcdd0627abeb6118a6c145cc422b57f", "af6570d7b7835a4f33619f848b402c1fabcdd0627abeb6118a6c145cc422b57f" };
             public static readonly string[] Stars =
                 { "4b3320aad84737c65dc91a88270564a0d48340f8feeecfd13922570b686a386f", "4b3320aad84737c65dc91a88270564a0d48340f8feeecfd13922570b686a386f" };
             public static readonly string[] TasksDailyEconomy =
                 { "79126fab4d9d85a991c731e33f06207a119c26115788885dc9cb673b91a28e94", "79126fab4d9d85a991c731e33f06207a119c26115788885dc9cb673b91a28e94" };
             public static readonly string[] AdsIapIsolation =
-                { "1b22fe01fdccb140b3713cd563b98d65cc68db9239e1205583bed9d70072f219", "805a407940c569697d470975cd7733833bf2b611080b1c55f13714e38b78f81f" };
+                { "020fcb0e6cfe72988a7e7434637a7ad9ffbb6180a2a2e9fc57f9bd129629f8d8", "380b1308434add491936a16a364096fb40b58673d225f676f58167a5ed77f2d2" };
             public static readonly string[] EndToEnd =
                 { "55c81a361d3ea578806e5b614ec604429bd35a9f654c25b698428fc9851d055c", "55c81a361d3ea578806e5b614ec604429bd35a9f654c25b698428fc9851d055c" };
         }
@@ -209,14 +209,18 @@ namespace Match3.Engine.Tests.Editor
             refusals.Add("unknown_level=" + Refused(() => NavigationPlanner.Transition(g, home, new NavigationRoute(NavigationRouteKind.World, "x7", w1))
                 .Result.Let(s => NavigationPlanner.Transition(g, s, new NavigationRoute(NavigationRouteKind.Chapter, "x8", w1, c1)))
                 .Result.Let(s => NavigationPlanner.Transition(g, s, new NavigationRoute(NavigationRouteKind.Level, "x9", w1, c1, "demo.level.9999")))));
-            refusals.Add("missing_prerequisite=" + Refused(() => new ProgressionGraph(new[] { new WorldDefinition(w1, game) },
-                new[] { new ChapterDefinition(c1, w1) }, new[] { new LevelDefinition(l1, c1, new[] { "demo.level.0000" }) })));
             CollectionAssert.AreEqual(new[]
             {
                 "home->level=InvalidOperationException", "home->result=InvalidOperationException", "level->home=InvalidOperationException",
-                "result->level=InvalidOperationException", "chapter_of_other_world=ArgumentException", "unknown_level=ArgumentException",
-                "missing_prerequisite=ArgumentException"
+                "result->level=InvalidOperationException", "chapter_of_other_world=ArgumentException", "unknown_level=ArgumentException"
             }, refusals, string.Join(";", refusals));
+            // QA nit (b): a graph-construction refusal, not a navigation refusal, so it is counted separately.
+            var graphRefusals = new List<string>
+            {
+                "missing_prerequisite=" + Refused(() => new ProgressionGraph(new[] { new WorldDefinition(w1, game) },
+                    new[] { new ChapterDefinition(c1, w1) }, new[] { new LevelDefinition(l1, c1, new[] { "demo.level.0000" }) }))
+            };
+            CollectionAssert.AreEqual(new[] { "missing_prerequisite=ArgumentException" }, graphRefusals, string.Join(";", graphRefusals));
 
             // Route IDs are idempotent and bound to their payload.
             var replay = NavigationPlanner.Transition(g, nav, new NavigationRoute(NavigationRouteKind.Map, "r-" + n, w2, pack.ChapterOf(w2)));
@@ -232,9 +236,10 @@ namespace Match3.Engine.Tests.Editor
 
             Log(log, "path", path);
             Log(log, "refusals", refusals);
+            Log(log, "graph_refusals", graphRefusals);
             Log(log, "route_ids", new[] { "replay=" + replay.Applied, "rebind=" + rebind, "nav_to_locked_level=" + toLocked.Applied });
             Finish("M24_009_02_HomeWorldChapterLevelResultsFlow", game, log, Pick(Golden.Flow, game),
-                "routes=" + (path.Count - 1) + ",levels=6,illegal_refused=7,route_replay=noop,route_rebind=refused,nav_checks_unlock=false");
+                "routes=" + (path.Count - 1) + ",levels=6,illegal_refused=6,graph_refused=1,route_replay=noop,route_rebind=refused,nav_checks_unlock=false");
         }
 
         // ---------------- 03: 1-3 stars, first clear, unlock ----------------
@@ -446,7 +451,13 @@ namespace Match3.Engine.Tests.Editor
                 Assert.AreEqual("KidProfileAdsProhibited", kid.Reason);
                 Assert.AreEqual("ConsentNotGranted", noConsent.Reason);
                 Assert.AreEqual("KidProfileIapProhibited", iapKid.Reason);
-                inv = "ads_gate=not_called_by_demo,iap=IapPurchasesRestricted,recovery_ad=RecoveryOfferDisabled,ledger=soft_only,demo_complete=true";
+                // QA nit (c): as in ENG-M24-011, the eligibility gate permits adult + consent under the recorded business
+                // profile, but nothing is activated: there is no ad SDK or serving in the engine, the demo never calls the
+                // gate to progress, and activation is owner-reserved.
+                Assert.IsTrue(business.AdsEnabled && business.MonetizationEnabled, "recorded business profile");
+                Assert.IsTrue(adultGranted.IsEligible, adultGranted.Reason);
+                inv = "ads_gate=permits_adult_consent,ads_activated=false,ads_gate_called_by_demo=false,iap=IapPurchasesRestricted," +
+                      "recovery_ad=RecoveryOfferDisabled,ledger=soft_only,demo_complete=true";
             }
 
             // Packs cannot carry monetization: forbidden keys reject the batch; x- extensions are dropped, not exposed.
@@ -468,7 +479,8 @@ namespace Match3.Engine.Tests.Editor
                 "accepted x- fields are dropped: ContentMetadataItem exposes no extension values");
 
             Log(log, "run", new[] { "cleared=" + run.Cleared.Count, "retries=" + run.Retries, "recovery=" + run.RecoveryAtFail, string.Join(",", prefixes) });
-            Log(log, "gates", new[] { kid.Reason, noConsent.Reason, recDefault.Reason, iapDefault.Reason, iapKid.Reason });
+            Log(log, "gates", new[] { "adult=" + adultGranted.IsEligible + ":" + adultGranted.Reason, kid.Reason, noConsent.Reason, recDefault.Reason,
+                iapDefault.Reason, iapKid.Reason });
             Log(log, "pack_keys", keyResults);
             Log(log, "item_properties", extensionHolder);
             Finish("M24_009_05_DemoFlowNeedsNoAdsOrIapAndPacksCarryNoMonetization", game, log, Pick(Golden.AdsIapIsolation, game), inv);
