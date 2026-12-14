@@ -13,11 +13,18 @@ expected commit in --repo (rules imported from AssertM24CoreRegressionTests.py).
 Matrix rules (matrix= field of the receipts):
   * the rows of each profile, unioned over its cases, must equal REQUIRED_ROWS exactly, each row produced by the case
     that owns it (CASE_ROWS) and exactly once; a missing row is NOT_TESTED and fails;
-  * every row class must be one of IMPLEMENTED_AND_ENABLED_BY_POLICY / IMPLEMENTED_BUT_DISABLED_BY_POLICY; FAIL,
-    NOT_TESTED or anything else fails; the class must equal the pinned expectation for an eligible title / Wonder_Pop;
-  * the scope and SDK columns must equal the pinned values; every DISABLED_PATH_ONLY row must be SDK_NOT_VERIFIED;
-  * Wonder_Pop (general/family-friendly) must have ads, rewarded recovery ads, IAP, telemetry/tracking, friends and
-    invites, public rankings and tournaments IMPLEMENTED_BUT_DISABLED_BY_POLICY.
+  * rows read id/CLASS/SCOPE/SDK[/gate=.../activation=...]; every row class must be one of
+    IMPLEMENTED_AND_ENABLED_BY_POLICY, IMPLEMENTED_BUT_DISABLED_BY_POLICY,
+    GATE_PERMITS_ADULT_CONSENT_ACTIVATION_NOT_VERIFIED (ad-eligibility / analytics-consent gates only: the gate permits
+    adult+consent under the recorded 2026-10-23 business-profile decision; no ad/analytics SDK or serving exists;
+    activation owner-reserved, NOT_VERIFIED) or GATE_ONLY_FEATURE_NOT_IMPLEMENTED (friends/invites only: refusal gates
+    exist, the feature runtime does not); FAIL, NOT_TESTED or anything else fails, and each row must carry exactly its
+    pinned class for an eligible title / Wonder_Pop;
+  * the scope and SDK columns and, for gate rows, the gate=/activation= fields must equal the pinned values; every
+    DISABLED_PATH_ONLY row must be SDK_NOT_VERIFIED; non-gate rows must not carry gate fields;
+  * Wonder_Pop (general/family-friendly) must have the ad-eligibility and analytics-consent gates, rewarded recovery
+    ads, IAP, public rankings and tournaments IMPLEMENTED_BUT_DISABLED_BY_POLICY and friends/invites GATE_ONLY.
+The GATE_* classes are honest records, not go-live passes: they are listed as GO_LIVE_BLOCKERS in the output.
 Each case's digest must be identical across the four eligible profiles; Wonder_Pop digests and the coverage digest are
 pinned here as well as inside the fixture. Skipped, Inconclusive, missing, duplicated, unexpected or failed cases are
 all failures.
@@ -45,7 +52,12 @@ PROFILES = core.PROFILES
 WONDER_POP = "Wonder_Pop"
 ON = "IMPLEMENTED_AND_ENABLED_BY_POLICY"
 OFF = "IMPLEMENTED_BUT_DISABLED_BY_POLICY"
-ALLOWED_CLASSES = (ON, OFF)
+GATE_PERMITS = "GATE_PERMITS_ADULT_CONSENT_ACTIVATION_NOT_VERIFIED"
+GATE_ONLY = "GATE_ONLY_FEATURE_NOT_IMPLEMENTED"
+ALLOWED_CLASSES = (ON, OFF, GATE_PERMITS, GATE_ONLY)
+OWNER_GATE = "gate=PERMITS_ADULT_CONSENT_PER_OWNER_BUSINESS_PROFILE(TASKS:44 2026-10-23)"
+REFUSES_GATE = "gate=REFUSES"
+ACTIVATION = "activation=NOT_VERIFIED_OWNER_RESERVED"
 FULL, DPO = "FULL", "DISABLED_PATH_ONLY"
 NO_SDK, SDK_NV = "NO_SDK", "SDK_NOT_VERIFIED"
 
@@ -59,12 +71,12 @@ CASE_ROWS = {
     "M24_011_03_OptionalModesAreImplementedAndDisabledByShippedPolicy":
         ("endless", "time_attack", "weekly_personal_best", "catch_up", "tournament"),
     "M24_011_04_MonetizationTelemetryAndSocialDisabledPathsVerified":
-        ("ads", "recovery_rewarded_ad", "iap", "telemetry_tracking", "friends_invites", "public_rankings"),
+        ("ads_eligibility_gate", "recovery_rewarded_ad", "iap", "analytics_consent_gate", "friends_invites", "public_rankings"),
     "M24_011_05_ChildProfilesSuppressSocialRankingsTournamentsAndComebackWithFlagsForcedOn": (),
     "M24_011_06_NoDeadButtonAndVerifiedContentRollback": ("no_dead_button", "content_rollback"),
 }
 PER_PROFILE = tuple(CASE_ROWS)
-# row -> (eligible class, Wonder_Pop class, scope, sdk)
+# row -> (eligible class, Wonder_Pop class, scope, sdk); gate rows also pin their gate fields in GATE_FIELDS.
 EXPECTED_ROWS = {
     "special_match": (ON, ON, FULL, NO_SDK),
     "special_2x2": (OFF, OFF, FULL, NO_SDK),
@@ -86,30 +98,35 @@ EXPECTED_ROWS = {
     "weekly_personal_best": (OFF, OFF, FULL, NO_SDK),
     "catch_up": (OFF, OFF, FULL, NO_SDK),
     "tournament": (OFF, OFF, FULL, NO_SDK),
-    "ads": (ON, OFF, DPO, SDK_NV),
+    "ads_eligibility_gate": (GATE_PERMITS, OFF, DPO, SDK_NV),
     "recovery_rewarded_ad": (OFF, OFF, DPO, SDK_NV),
     "iap": (OFF, OFF, DPO, SDK_NV),
-    "telemetry_tracking": (ON, OFF, DPO, SDK_NV),
-    "friends_invites": (OFF, OFF, DPO, SDK_NV),
-    "public_rankings": (OFF, OFF, DPO, SDK_NV),
+    "analytics_consent_gate": (GATE_PERMITS, OFF, DPO, SDK_NV),
+    "friends_invites": (GATE_ONLY, GATE_ONLY, DPO, SDK_NV),
+    "public_rankings": (OFF, OFF, FULL, SDK_NV),
     "no_dead_button": (ON, ON, FULL, NO_SDK),
     "content_rollback": (ON, ON, FULL, NO_SDK),
 }
 REQUIRED_ROWS = frozenset(EXPECTED_ROWS)
-WONDER_POP_MUST_BE_OFF = ("ads", "recovery_rewarded_ad", "iap", "telemetry_tracking", "friends_invites",
+# row -> ([eligible gate fields], [Wonder_Pop gate fields])
+GATE_FIELDS = {
+    "ads_eligibility_gate": ([OWNER_GATE, ACTIVATION], [REFUSES_GATE, ACTIVATION]),
+    "analytics_consent_gate": ([OWNER_GATE, ACTIVATION], [REFUSES_GATE, ACTIVATION]),
+}
+WONDER_POP_MUST_BE_OFF = ("ads_eligibility_gate", "recovery_rewarded_ad", "iap", "analytics_consent_gate",
                           "public_rankings", "tournament")
-COVERAGE_DIGEST = "92685855770f8aed43bb56e453c2fe39d3b714a14b40927616d2a8c9cf5677e2"
+COVERAGE_DIGEST = "97a6c47966abe905f256736ae9d64e28b0f7ee2e45801ef89e3d9fd321dcc9a9"
 WONDER_POP_DIGESTS = {
     "M24_011_01_CoreGameplayFeaturesClassifiedByRuntimePolicy":
-        "ed208aa6b9f9cf2efc87260c260b7e617a0f07b10cec05444d56fe154a07b341",
-    "M24_011_02_MetaFeaturesClassifiedByRuntimePolicy": "54fd9eafefe8428d6f00b2c48e62e2106bf7df7feb3d18fbefc91d6e72d131dc",
+        "bdf629d202dad3c62dd05d7a8aab008ddfd8eaa4bcd2d48ef975d434eb28eb98",
+    "M24_011_02_MetaFeaturesClassifiedByRuntimePolicy": "0cbe8d938f680229e1e4d2a7c97579b6e7c49329a5e56cdf004f1e7c5c0ca332",
     "M24_011_03_OptionalModesAreImplementedAndDisabledByShippedPolicy":
-        "ba33ae61261a2ac60f32f7eb1eaa1087ed0bafea8acebcac490f4b68ca7ea1df",
+        "f8d7e55da9db4d8dceed8ba8ca35c1a8b2a93076b65f501884e65cb0443cc477",
     "M24_011_04_MonetizationTelemetryAndSocialDisabledPathsVerified":
-        "7d08d10154626d9fb2de03b14405104ba0c79a24706fb4b716e1273f65baee8a",
+        "34b76be8c91e579a4da6726a9c188d2524aca353eeb2f8bc8590d714b1be6dcd",
     "M24_011_05_ChildProfilesSuppressSocialRankingsTournamentsAndComebackWithFlagsForcedOn":
-        "9a878fad5b0e92af454fa027f1b66433708b30ae42daa45ad5b8055290880769",
-    "M24_011_06_NoDeadButtonAndVerifiedContentRollback": "5140cd01ca36eb2e04d41062c591000b05f6ab8110d669655b283cea45f5c93f",
+        "74e03adb82c5e6da1795e22e36d3bbd997f9bf98cd6e8ba2d013b1abf8bd33ee",
+    "M24_011_06_NoDeadButtonAndVerifiedContentRollback": "2073d20d8e82e1ad1212ebb69e4f1ceda6da8c639fc545b838012758280cf72d",
 }
 NAME = re.compile(r"^" + re.escape(FIXTURE) + r'\.(M24_011_\d\d_\w+)(?:\("([^"]*)"\))?$')
 RECEIPT = re.compile(
@@ -117,8 +134,8 @@ RECEIPT = re.compile(
     r"\|sha=(?P<sha>[0-9a-f]{40}|UNKNOWN)\|tree=(?P<tree>clean|dirty|UNKNOWN)"
     r"\|why=(?P<why>none|UNKNOWN|(?:status|ignored|flags)(?:,(?:status|ignored|flags))*)"
     r"\|gen=(?P<gen>none|UNKNOWN|[\w./\-]+(?:,[\w./\-]+)*)\|defs=(?P<defs>[0-9a-f]{64}|UNKNOWN)"
-    r"\|src=(?P<src>[0-9a-f]{64}|UNKNOWN)\|matrix=(?P<matrix>-|[\w:,]+)\|digest=(?P<digest>[0-9a-f]{64})")
-ROW = re.compile(r"^(?P<id>[a-z0-9_]+):(?P<cls>[A-Z_]+):(?P<scope>[A-Z_]+):(?P<sdk>[A-Z_]+)$")
+    r"\|src=(?P<src>[0-9a-f]{64}|UNKNOWN)\|matrix=(?P<matrix>-|[^|<\]]+)\|digest=(?P<digest>[0-9a-f]{64})")
+ROW = re.compile(r"^(?P<id>[a-z0-9_]+)/(?P<cls>[A-Z_]+)/(?P<scope>[A-Z_]+)/(?P<sdk>[A-Z_]+)(?P<gate>(?:/[^/,]+)*)$")
 
 
 def fail(errors):
@@ -154,6 +171,7 @@ def check_matrix(key, matrix, rows_by_profile, errors):
             errors.append("malformed matrix row %r in %s(%s)" % (item, case_name, profile))
             continue
         rid, cls, scope, sdk = m.group("id"), m.group("cls"), m.group("scope"), m.group("sdk")
+        gate = [g for g in m.group("gate").split("/") if g]
         seen_here.append(rid)
         if rid not in EXPECTED_ROWS:
             errors.append("unknown matrix row %s in %s(%s)" % (rid, case_name, profile))
@@ -172,10 +190,17 @@ def check_matrix(key, matrix, rows_by_profile, errors):
             errors.append("row %s for %s is %s, expected %s" % (rid, profile, cls, exp_cls))
         if scope != exp_scope or sdk != exp_sdk:
             errors.append("row %s for %s has scope/sdk %s/%s, expected %s/%s" % (rid, profile, scope, sdk, exp_scope, exp_sdk))
+        expected_gate = GATE_FIELDS.get(rid, ([], []))[1 if profile == WONDER_POP else 0]
+        if gate != expected_gate:
+            errors.append("row %s for %s has gate fields %s, expected %s" % (rid, profile, gate, expected_gate))
+        if cls == GATE_PERMITS and rid not in GATE_FIELDS:
+            errors.append("row %s for %s uses %s but is not an ad-eligibility/analytics-consent gate" % (rid, profile, cls))
         if scope == DPO and sdk != SDK_NV:
             errors.append("disabled-path-only row %s for %s must be SDK_NOT_VERIFIED" % (rid, profile))
         if profile == WONDER_POP and rid in WONDER_POP_MUST_BE_OFF and cls != OFF:
             errors.append("Wonder_Pop row %s must be %s, is %s" % (rid, OFF, cls))
+        if rid == "friends_invites" and cls != GATE_ONLY:
+            errors.append("friends_invites for %s must be %s (no friends/invite runtime exists), is %s" % (profile, GATE_ONLY, cls))
     missing = sorted(set(owned) - set(seen_here))
     if missing:
         errors.append("NOT_TESTED rows in %s(%s): %s" % (case_name, profile, ",".join(missing)))
@@ -291,10 +316,11 @@ def main():
     if errors:
         fail(errors)
     counts = {c: sum(1 for p in PROFILES for v in rows_by_profile[p].values() if v == c) for c in ALLOWED_CLASSES}
-    print("UNITY_M24_011_FEATURE_MATRIX=PASS CASES=%d PROFILES=%d ROWS=%d ENABLED=%d DISABLED=%d FAIL=0 NOT_TESTED=0 "
-          "SKIPPED=0 INCONCLUSIVE=0 SHA=%s ENGINE_API=%s TREE=clean DEFS=%s SRC=%s UNITY_GENERATED_EDITS=%s"
-          % (len(expected), len(PROFILES), len(REQUIRED_ROWS) * len(PROFILES), counts[ON], counts[OFF], expected_sha,
-             core.ENGINE_API, expected_defs, expected_src, ";".join(sorted(gens))))
+    print("UNITY_M24_011_FEATURE_MATRIX=PASS CASES=%d PROFILES=%d ROWS=%d ENABLED=%d DISABLED=%d GATE_PERMITS=%d GATE_ONLY=%d "
+          "FAIL=0 NOT_TESTED=0 SKIPPED=0 INCONCLUSIVE=0 SHA=%s ENGINE_API=%s TREE=clean DEFS=%s SRC=%s UNITY_GENERATED_EDITS=%s"
+          % (len(expected), len(PROFILES), len(REQUIRED_ROWS) * len(PROFILES), counts[ON], counts[OFF], counts[GATE_PERMITS],
+             counts[GATE_ONLY], expected_sha, core.ENGINE_API, expected_defs, expected_src, ";".join(sorted(gens))))
+    print("GO_LIVE_BLOCKERS=" + ",".join(sorted(k for k, v in EXPECTED_ROWS.items() if GATE_PERMITS in v[:2] or GATE_ONLY in v[:2])))
     print("SDK_NOT_VERIFIED_ROWS=" + ",".join(sorted(k for k, v in EXPECTED_ROWS.items() if v[3] == SDK_NV)))
     print("ENG_M24_011_ACCEPTANCE=NOT_VERIFIED (ad/IAP/analytics/Game Center/Play Games/friends SDKs or backends, "
           "devices and independent QA)")

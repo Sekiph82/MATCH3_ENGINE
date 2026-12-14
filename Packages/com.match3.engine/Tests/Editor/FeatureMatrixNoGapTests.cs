@@ -27,7 +27,10 @@ namespace Match3.Engine.Tests.Editor
     // A row that is not produced is NOT_TESTED and fails both this fixture (case 00 + per-case Expected table) and
     // Tools/AssertM24FeatureMatrixTests.py (union of rows per profile must equal the required set exactly).
     // Ads, IAP, telemetry, friends/invites, public rankings, Game Center and Play Games are verified at the
-    // disabled-path level only; their SDK/backends are recorded SDK_NOT_VERIFIED. Nothing monetization-related is
+    // disabled-path level only; their SDK/backends are recorded SDK_NOT_VERIFIED. Two further classes keep gates honest
+    // (QA B1/B2): GATE_PERMITS_ADULT_CONSENT_ACTIVATION_NOT_VERIFIED (ad-eligibility and analytics-consent gates permit an
+    // adult with consent under the owner business profile; no SDK/serving; activation owner-reserved) and
+    // GATE_ONLY_FEATURE_NOT_IMPLEMENTED (refusal gates exist, the feature runtime does not). Neither passes go-live alone. Nothing monetization-related is
     // implemented or enabled here; no policy value is changed and no age band is encoded. Wonder_Pop is the
     // general/family-friendly title whose ads, tracking, IAP and public social must stay OFF.
     // Each passing case ends with Assert.Pass(receipt) (schema M24F1: the M24R4/M17R1 source facts plus matrix=).
@@ -42,6 +45,13 @@ namespace Match3.Engine.Tests.Editor
         public const string On = "IMPLEMENTED_AND_ENABLED_BY_POLICY";
         public const string Off = "IMPLEMENTED_BUT_DISABLED_BY_POLICY";
         public const string Fail = "FAIL";
+        // Gate rows (QA B1/B2): a gate that permits is not a feature that is enabled, and a gate without a runtime is not
+        // an implemented feature. These classes never satisfy the go-live gate on their own.
+        public const string GatePermits = "GATE_PERMITS_ADULT_CONSENT_ACTIVATION_NOT_VERIFIED";
+        public const string GateOnly = "GATE_ONLY_FEATURE_NOT_IMPLEMENTED";
+        public const string OwnerBusinessGate = "PERMITS_ADULT_CONSENT_PER_OWNER_BUSINESS_PROFILE(TASKS:44 2026-10-23)";
+        public const string ActivationOwnerReserved = "NOT_VERIFIED_OWNER_RESERVED";
+        private const string AlwaysOnCore = "always-on core; no gate";
         private const string Full = "FULL";
         private const string DisabledPathOnly = "DISABLED_PATH_ONLY";
         private const string NoSdk = "NO_SDK";
@@ -50,19 +60,19 @@ namespace Match3.Engine.Tests.Editor
         // [eligible, Wonder_Pop] digests per case.
         private static class Golden
         {
-            public const string Coverage = "92685855770f8aed43bb56e453c2fe39d3b714a14b40927616d2a8c9cf5677e2";
+            public const string Coverage = "97a6c47966abe905f256736ae9d64e28b0f7ee2e45801ef89e3d9fd321dcc9a9";
             public static readonly string[] Core =
-                { "ed208aa6b9f9cf2efc87260c260b7e617a0f07b10cec05444d56fe154a07b341", "ed208aa6b9f9cf2efc87260c260b7e617a0f07b10cec05444d56fe154a07b341" };
+                { "bdf629d202dad3c62dd05d7a8aab008ddfd8eaa4bcd2d48ef975d434eb28eb98", "bdf629d202dad3c62dd05d7a8aab008ddfd8eaa4bcd2d48ef975d434eb28eb98" };
             public static readonly string[] Meta =
-                { "9c05351b71eeecf18d82ea2f114d614970a9294059efdaf26ba7db680fa4f518", "54fd9eafefe8428d6f00b2c48e62e2106bf7df7feb3d18fbefc91d6e72d131dc" };
+                { "f89f0e2f7d7f4e18bf2880f3a74146ede5330b339d460ee43c5b682c1f89af53", "0cbe8d938f680229e1e4d2a7c97579b6e7c49329a5e56cdf004f1e7c5c0ca332" };
             public static readonly string[] OptionalModes =
-                { "fa9eaeac94249b992f55869239722f8b30abfb2c513bbbc398ccafcbc5572873", "ba33ae61261a2ac60f32f7eb1eaa1087ed0bafea8acebcac490f4b68ca7ea1df" };
+                { "fada23012e54ed6a6be17c23250cd7f22f8c6b393244a338466174dfec862dfc", "f8d7e55da9db4d8dceed8ba8ca35c1a8b2a93076b65f501884e65cb0443cc477" };
             public static readonly string[] DisabledPaths =
-                { "659b6e6929413838ae3a9ad1f056d4e49306fd84863a4e53ce07b162d88b0207", "7d08d10154626d9fb2de03b14405104ba0c79a24706fb4b716e1273f65baee8a" };
+                { "62d2457d51dea0174f684096cc47f71e9a5400002a628e163ecb7db54bcca8cf", "34b76be8c91e579a4da6726a9c188d2524aca353eeb2f8bc8590d714b1be6dcd" };
             public static readonly string[] ChildForcedOn =
-                { "15efdfe23023cf5846462f3119810f6819cf60d7c409f76a9a596f2a8d035101", "9a878fad5b0e92af454fa027f1b66433708b30ae42daa45ad5b8055290880769" };
+                { "a06ae2b9f4e72a34ced37d3bef5dd348a419ed178001f7d01ee02eb8bc3f0d54", "74e03adb82c5e6da1795e22e36d3bbd997f9bf98cd6e8ba2d013b1abf8bd33ee" };
             public static readonly string[] UiAndRollback =
-                { "201230d1a772ca6f1660a716161ab2750dd93f3521535227f85a4ed98ffa050e", "5140cd01ca36eb2e04d41062c591000b05f6ab8110d669655b283cea45f5c93f" };
+                { "7fbb25c8290bfa5ebda7a28bbafd50910d0e7c66121dd352148c800599807c7b", "2073d20d8e82e1ad1212ebb69e4f1ceda6da8c639fc545b838012758280cf72d" };
         }
 
         // Expected class per row: [eligible title, Wonder_Pop]. The rows the cases emit must match exactly.
@@ -88,11 +98,11 @@ namespace Match3.Engine.Tests.Editor
             ["weekly_personal_best"] = new[] { Off, Off },
             ["catch_up"] = new[] { Off, Off },
             ["tournament"] = new[] { Off, Off },
-            ["ads"] = new[] { On, Off },
+            ["ads_eligibility_gate"] = new[] { GatePermits, Off },
             ["recovery_rewarded_ad"] = new[] { Off, Off },
             ["iap"] = new[] { Off, Off },
-            ["telemetry_tracking"] = new[] { On, Off },
-            ["friends_invites"] = new[] { Off, Off },
+            ["analytics_consent_gate"] = new[] { GatePermits, Off },
+            ["friends_invites"] = new[] { GateOnly, GateOnly },
             ["public_rankings"] = new[] { Off, Off },
             ["no_dead_button"] = new[] { On, On },
             ["content_rollback"] = new[] { On, On },
@@ -157,7 +167,7 @@ namespace Match3.Engine.Tests.Editor
             var four = SpecialMatchPlanner.Plan(new[] { H("A", 1, 1, 2, 3, 4) }).Single();
             var five = SpecialMatchPlanner.Plan(new[] { H("B", 2, 0, 1, 2, 3, 4) }).Single();
             var three = SpecialMatchPlanner.Plan(new[] { V("C", 0, 0, 1, 2) }).Single();
-            m.Row("special_match", "core:no-capability-gate", Full, NoSdk,
+            m.Row("special_match", AlwaysOnCore, Full, NoSdk,
                 four.Special == MatchSpecialKind.HorizontalLine && five.Special == MatchSpecialKind.Color &&
                 three.Special == MatchSpecialKind.None, true, "-");
             Log(log, "special.kinds", new[] { four.Special.ToString(), five.Special.ToString(), three.Special.ToString() });
@@ -244,7 +254,7 @@ namespace Match3.Engine.Tests.Editor
             var w2 = WinStreakPlanner.ApplyResult(w1.Result, Progress(game, "s2", "lvl.2", true, 2, firstClear: true), policy);
             var dup = WinStreakPlanner.ApplyResult(w2.Result, Progress(game, "s2", "lvl.2", true, 2, firstClear: true), policy);
             var loss = WinStreakPlanner.ApplyResult(w2.Result, Progress(game, "s3", "lvl.3", false, 3), policy);
-            m.Row("win_streak", "core:no-capability-gate", Full, NoSdk,
+            m.Row("win_streak", AlwaysOnCore, Full, NoSdk,
                 w1.Applied && w2.Result.Streak == 2 && w2.BonusTier == 2 && !dup.Applied && loss.Applied && loss.Result.Streak == 0, true, "-");
             Log(log, "streak", new[] { w1.Result.Streak.ToString(), w2.Result.Streak.ToString(), w2.RewardSourceId, loss.Result.Streak.ToString() });
 
@@ -256,7 +266,7 @@ namespace Match3.Engine.Tests.Editor
             var c2 = ProgressMeterPlanner.Add(chest, c1.Result, "e2", "p0", 0, 5);
             var claim = ProgressMeterPlanner.Claim(chest, c2.Result, "k1", "p0", 0);
             var reclaim = ProgressMeterPlanner.Claim(chest, claim.Result, "k2", "p0", 0);
-            m.Row("star_chest", "core:no-capability-gate", Full, NoSdk,
+            m.Row("star_chest", AlwaysOnCore, Full, NoSdk,
                 c1.Result.State == ProgressMeterState.Locked && early != null && c2.Result.Progress == 3 &&
                 c2.Result.State == ProgressMeterState.Claimable && claim.Applied && !reclaim.Applied, true, "-");
             Log(log, "chest", new[] { c1.Result.State.ToString(), early, c2.Result.Progress.ToString(), claim.Result.State.ToString(), reclaim.Applied.ToString() });
@@ -301,7 +311,7 @@ namespace Match3.Engine.Tests.Editor
                 new BoosterRecommendationCandidate("hammer", 1, 2, true, false),
                 new BoosterRecommendationCandidate("bomb", 2, 0, true, false)
             };
-            var rec = new FailRecoveryPolicy(3);
+            var rec = new FailRecoveryPolicy(); // constructor default (threshold 3); the runtime ships no catalog policy object
             FailRecoveryPlan plan = null;
             for (var i = 1; i <= 3; i++)
             {
@@ -309,7 +319,7 @@ namespace Match3.Engine.Tests.Editor
                 fr = plan.Result;
             }
             var recs = plan.Recommendations;
-            m.Row("fail_recovery", "FailRecoveryPolicy(3), no rewarded provider", Full, NoSdk,
+            m.Row("fail_recovery", AlwaysOnCore + " (FailRecoveryPolicy() ctor default threshold 3, no rewarded provider)", Full, NoSdk,
                 fr.ConsecutiveFailures == 3 && recs.Count == 1 && recs[0].BoosterId == "hammer" && recs[0].OwnedReady &&
                 !recs.Any(r => r.RewardedOfferAvailable || r.PurchaseOfferAvailable), true, "-");
             Log(log, "recovery", recs.Select(r => r.BoosterId + ":" + r.OwnedReady + ":" + r.RewardedOfferAvailable + ":" + r.PurchaseOfferAvailable));
@@ -423,7 +433,7 @@ namespace Match3.Engine.Tests.Editor
                 var noOptInPolicy = svc.IsEligible(new TournamentEligibility(ChildProfile.Create(game, AgeCategory.Adult, false),
                         ConsentRecord.Create(game, ConsentState.Granted, false, false), "DE", ChildAccountPolicy.Default),
                     Flag(game, LiveOpsFeature.TournamentMode), FeatureFlagPolicy.Default, out var policyReason);
-                var won = WonTournament(game, "t.won", start, start.AddDays(2));
+                var won = RunTournament(game, "t.won", start, AdultOptIn, "qa").Leaderboard().Count == 1;
                 m.Row("tournament", "restricted LiveOps flag default-off + ChildAccountPolicy opt-in", Full, NoSdk,
                     won && !noOptInPolicy && policyReason == "SocialFeaturesDisabled", defaultOff, offReason);
                 Log(log, "tournament", new[] { offReason, policyReason, "won=" + won });
@@ -443,7 +453,8 @@ namespace Match3.Engine.Tests.Editor
             var shipped = Shipped(game);
             var business = GameBusinessProfileCatalog.Require(game);
             Log(log, "business", new[] { "ads=" + business.AdsEnabled, "formats=" + business.AllowedAdFormats.Count,
-                "monetization=" + business.MonetizationEnabled, "telemetry=" + business.TelemetryEnabled });
+                "monetization=" + business.MonetizationEnabled, "telemetry=" + business.TelemetryEnabled,
+                "iapDefaultRestricted=" + !Ads.IapRestrictionPolicy.Default.PurchasesAllowed });
             if (game == WonderPop)
             {
                 Assert.IsFalse(business.AdsEnabled, "Wonder_Pop ads OFF");
@@ -462,7 +473,9 @@ namespace Match3.Engine.Tests.Editor
                 ? new[] { adultGranted, kid, noConsent, denied }.All(r => !r.IsEligible && r.Reason == "WonderPopExcluded")
                 : kid.Reason == "KidProfileAdsProhibited" && noConsent.Reason == "ConsentNotGranted" && denied.Reason == "ConsentNotGranted" &&
                   !kid.IsEligible && !noConsent.IsEligible && !denied.IsEligible;
-            m.Row("ads", "GameBusinessProfileCatalog.AdsEnabled+consent+kid gate", DisabledPathOnly, SdkNotVerified,
+            // QA B1: this proves only that the eligibility gate permits adult+consent under the recorded owner business
+            // profile; there is no ad SDK or serving in the engine and activation is owner-reserved (NOT_VERIFIED).
+            m.GateRow("ads_eligibility_gate", "AdEligibilityGate.Check over GameBusinessProfileCatalog (AdsEnabled+MonetizationEnabled)+consent+kid",
                 adsRefuse, adultGranted.IsEligible, adultGranted.Reason);
             Log(log, "ads", new[] { adultGranted.Reason, kid.Reason, noConsent.Reason, denied.Reason });
 
@@ -501,8 +514,10 @@ namespace Match3.Engine.Tests.Editor
                   optOutWhy == "WonderPopTrackingProhibited" && attWhy == "WonderPopTrackingProhibited"
                 : childWhy == "ChildSafeAnalyticsDisabled" && liWhy == "ExplicitConsentRequired" && noneWhy == "ExplicitConsentRequired" &&
                   revokedWhy == "ConsentRevoked" && optOutWhy == "UserOptedOut" && !att;
-            m.Row("telemetry_tracking", "TelemetryEnabled+ConsentPolicy.Default+DenialPolicy.Default", DisabledPathOnly, SdkNotVerified,
-                telemetryRefuse && !optOut, explicitOk && business.TelemetryEnabled, explicitWhy);
+            // QA B1: the gate result alone; ConsentAnalyticsGate never reads GameBusinessProfile.TelemetryEnabled (recorded
+            // runtime gap, QA N1), so the profile flag is only logged, not combined into the result.
+            m.GateRow("analytics_consent_gate", "ConsentAnalyticsGate(ConsentPolicy.Default)+TrackingDenialGate(DenialPolicy.Default)",
+                telemetryRefuse && !optOut, explicitOk, explicitWhy);
             Log(log, "telemetry", new[] { explicitWhy, childWhy, liWhy, noneWhy, revokedWhy, optOutWhy, attWhy });
 
             // Friends and invites: there is no friends/invite runtime service in the engine; only the gates exist and
@@ -521,9 +536,9 @@ namespace Match3.Engine.Tests.Editor
                 : social.reason == "SocialFeaturesDisabled" && friendsUi.DisabledReasonKey == "ui.disabled.age_unverified" &&
                   friendsUiOptInOff.DisabledReasonKey == "ui.disabled.feature_unavailable" && inviteWhy == "OwnerApprovalRequired" &&
                   socialOptIn.eligible;
-            m.Row("friends_invites", "ChildAccountPolicy.Default+SafeInteractionPolicy+ChildProfilePolicy.Default (gate-only, no runtime)",
-                DisabledPathOnly, SdkNotVerified, friendsRefuse && !social.eligible && !friendsUi.Enabled, social.eligible || friendsUi.Enabled,
-                social.reason + "/" + friendsUi.DisabledReasonKey);
+            // QA B2: no friends/invite runtime exists in the engine; only the refusal gates are verified.
+            m.GateOnlyRow("friends_invites", "ChildAccountPolicy.Default+SafeInteractionPolicy+ChildProfilePolicy.Default (gate-only, no runtime)",
+                friendsRefuse && !social.eligible && !friendsUi.Enabled, social.reason + "/" + friendsUi.DisabledReasonKey);
             Log(log, "friends", new[] { social.reason, friendsUi.DisabledReasonKey, friendsUiOptInOff.DisabledReasonKey, inviteWhy, socialOptIn.eligible + socialOptIn.reason });
 
             // Public rankings / public handle.
@@ -534,12 +549,39 @@ namespace Match3.Engine.Tests.Editor
                 ? handle.reason == "WonderPopHandleProhibited" && handleOptIn.reason == "WonderPopHandleProhibited" &&
                   board.DisabledReasonKey == "ui.disabled.child_safety"
                 : handle.reason == "PublicHandleDisabled" && handleOptIn.eligible && board.DisabledReasonKey == "ui.disabled.age_unverified";
-            m.Row("public_rankings", "ChildAccountPolicy.Default+SafeInteractionPolicy:Leaderboard", DisabledPathOnly, SdkNotVerified,
-                rankingsRefuse && !board.Enabled, handle.eligible || board.Enabled, handle.reason + "/" + board.DisabledReasonKey);
-            Log(log, "rankings", new[] { handle.reason, handleOptIn.eligible + handleOptIn.reason, board.DisabledReasonKey });
+            // QA B2: real positive path = the async tournament leaderboard (TournamentService.Leaderboard). Shipped
+            // ChildAccountPolicy.Default refuses admission; an adult opt-in shows the public handle, a handle-off policy
+            // ranks the player anonymously. Wonder_Pop: TournamentService is structurally prohibited.
+            bool rankingPath;
+            string[] rankingLog;
+            if (game == WonderPop)
+            {
+                var ctor = Throws(() => new TournamentService(game, TournamentTemplateFor("t.rank", Now.AddDays(1)), Matcher));
+                rankingPath = ctor == "InvalidOperationException:WonderPopTournamentProhibited";
+                rankingLog = new[] { ctor };
+            }
+            else
+            {
+                var start = Now.AddDays(1);
+                var shippedSvc = new TournamentService(game, TournamentTemplateFor("t.shipped", start), Matcher);
+                var shippedAdmit = shippedSvc.TryAdmit(Player, Elig(game, AgeCategory.Adult, ChildAccountPolicy.Default), true, "qa",
+                    Flag(game, LiveOpsFeature.TournamentMode), FeatureFlagPolicy.Default, start.AddHours(1), out var shippedWhy);
+                var named = RunTournament(game, "t.named", start, AdultOptIn, "qa").Leaderboard();
+                var anonymous = RunTournament(game, "t.anon", start,
+                    new ChildAccountPolicy(true, false, "M24-011 social on, public handle off"), "qa").Leaderboard();
+                rankingPath = !shippedAdmit && shippedWhy == "SocialFeaturesDisabled" &&
+                              named.Count == 1 && named[0].Rank == 1 && named[0].DisplayHandle == "qa" && named[0].Score >= 30 &&
+                              anonymous.Count == 1 && anonymous[0].DisplayHandle == null;
+                rankingLog = new[] { shippedAdmit + ":" + shippedWhy, named[0].Rank + ":" + named[0].DisplayHandle,
+                    "anonymous=" + (anonymous[0].DisplayHandle == null) };
+            }
+            m.Row("public_rankings", "ChildAccountPolicy.Default+SafeInteractionPolicy:Leaderboard+TournamentService.Leaderboard", Full,
+                SdkNotVerified, rankingsRefuse && !board.Enabled && rankingPath, handle.eligible || board.Enabled,
+                handle.reason + "/" + board.DisabledReasonKey);
+            Log(log, "rankings", new[] { handle.reason, handleOptIn.eligible + handleOptIn.reason, board.DisabledReasonKey }.Concat(rankingLog));
 
             m.Finish("M24_011_04_MonetizationTelemetryAndSocialDisabledPathsVerified", Golden.DisabledPaths,
-                "ads", "recovery_rewarded_ad", "iap", "telemetry_tracking", "friends_invites", "public_rankings");
+                "ads_eligibility_gate", "recovery_rewarded_ad", "iap", "analytics_consent_gate", "friends_invites", "public_rankings");
         }
 
         // ---------------- 05: child profiles suppress social/rankings/tournaments/comeback with backend flags forced ON ----------------
@@ -578,6 +620,15 @@ namespace Match3.Engine.Tests.Editor
                 Assert.IsFalse(d.Enabled, f.ToString());
                 Assert.AreEqual(game == WonderPop ? "ui.disabled.child_safety" : "ui.disabled.age_unverified", d.DisabledReasonKey);
                 Log(log, "ui." + f, new[] { d.DisabledReasonKey });
+            }
+            // Control (QA N3): with independent adult verification the same social UI opens on the four titles, so the
+            // refusal above is the age-verification gate; Wonder_Pop stays child_safety even when adult=true.
+            foreach (var f in new[] { GuardedUiFeature.Friends, GuardedUiFeature.Leaderboard, GuardedUiFeature.Tournament })
+            {
+                var d = SafeInteractionPolicy.Evaluate(flagsOnProfile, f, adultVerified: true, consentGranted: true, featureEnabled: true);
+                Assert.AreEqual(game != WonderPop, d.Enabled, f + " adult-verified control");
+                Assert.AreEqual(game == WonderPop ? "ui.disabled.child_safety" : null, d.DisabledReasonKey);
+                Log(log, "ui.adultVerified." + f, new[] { d.Enabled + ":" + (d.DisabledReasonKey ?? "-") });
             }
 
             // Tournaments: flag ON, permissive policy, opt-in policy, granted consent - a child is still refused.
@@ -651,7 +702,7 @@ namespace Match3.Engine.Tests.Editor
             var guarded = Enum.GetValues(typeof(GuardedUiFeature)).Cast<GuardedUiFeature>()
                 .Select(f => SafeInteractionPolicy.Evaluate(shipped, f)).ToList();
             var noDeadGuarded = guarded.All(d => d.Enabled || !string.IsNullOrEmpty(d.DisabledReasonKey));
-            m.Row("no_dead_button", "UiGraphAuditor+SafeInteractionPolicy", Full, NoSdk,
+            m.Row("no_dead_button", AlwaysOnCore + " (UiGraphAuditor+SafeInteractionPolicy)", Full, NoSdk,
                 report.Reachable.Count == 17 && unregistered != null && orphan != null && noBack != null && noDeadGuarded, true, "-");
             Log(log, "ui", new[] { "reachable=" + report.Reachable.Count, "enabled=" + report.EnabledActionCount, "disabled=" + report.DisabledActionCount,
                 unregistered, orphan, noBack });
@@ -670,7 +721,7 @@ namespace Match3.Engine.Tests.Editor
             var rollbackWorks = s1.Accepted && r2.Accepted && noOwner.Reason == CR.InsufficientApprovals && op3.Succeeded && r3.Accepted &&
                                 r3.State.BundleVersion == 1 && r3.State.BundleSha256 == s1.State.BundleSha256 &&
                                 r3.Bundle.RemoteConfig(RemoteConfigKey.GameplayDifficulty) == "normal" && replayBad.Reason == CR.StaleSequence;
-            m.Row("content_rollback", "ConfigReleasePipeline(owner-approved Prod)+ConfigBundleVerifier", Full, NoSdk, rollbackWorks, true, "-");
+            m.Row("content_rollback", AlwaysOnCore + " (ConfigReleasePipeline owner-approved Prod+ConfigBundleVerifier)", Full, NoSdk, rollbackWorks, true, "-");
             Log(log, "rollback", new[] { s1.Accepted.ToString(), r2.Accepted.ToString(), noOwner.Reason, op3.Succeeded.ToString(),
                 "v=" + r3.State.BundleVersion, "hi=" + r3.State.HighestBundleVersion, "seq=" + r3.State.Sequence,
                 r3.Bundle.RemoteConfig(RemoteConfigKey.GameplayDifficulty), replayBad.Reason });
@@ -695,17 +746,31 @@ namespace Match3.Engine.Tests.Editor
 
             /// <summary>works: implementation (or, for disabled-path-only rows, every refusal path) behaves as specified.
             /// shippedOn: the shipped policy lets the feature run.</summary>
-            public void Row(string id, string policySource, string scope, string sdk, bool works, bool shippedOn, string offReason)
+            public void Row(string id, string policySource, string scope, string sdk, bool works, bool shippedOn, string offReason) =>
+                Emit(id, policySource, scope, sdk, !works ? Fail : shippedOn ? On : Off, offReason, null);
+
+            /// <summary>Monetization/analytics gate row (QA B1): refusalsWork = every refusal path of the gate behaves;
+            /// permits = the gate admits an adult with consent under the shipped owner business profile. Permitting is
+            /// recorded as GATE_PERMITS_ADULT_CONSENT_ACTIVATION_NOT_VERIFIED, never as an enabled feature.</summary>
+            public void GateRow(string id, string policySource, bool refusalsWork, bool permits, string offReason) =>
+                Emit(id, policySource, DisabledPathOnly, SdkNotVerified, !refusalsWork ? Fail : permits ? GatePermits : Off, offReason,
+                    "/gate=" + (permits ? OwnerBusinessGate : "REFUSES") + "/activation=" + ActivationOwnerReserved);
+
+            /// <summary>Feature with refusal gates but no runtime implementation (QA B2).</summary>
+            public void GateOnlyRow(string id, string policySource, bool refusalsWork, string offReason) =>
+                Emit(id, policySource, DisabledPathOnly, SdkNotVerified, refusalsWork ? GateOnly : Fail, offReason, null);
+
+            private void Emit(string id, string policySource, string scope, string sdk, string cls, string offReason, string gateFields)
             {
                 Assert.IsTrue(Expected.ContainsKey(id), "unknown matrix row " + id);
                 Assert.IsTrue(_ids.Add(id), "duplicate matrix row " + id);
-                var cls = !works ? Fail : shippedOn ? On : Off;
                 var expected = Expected[id][_game == WonderPop ? 1 : 0];
-                Assert.AreEqual(expected, cls, _game + " " + id + " (works=" + works + ", shippedOn=" + shippedOn + ", reason=" + offReason + ")");
+                Assert.AreEqual(expected, cls, _game + " " + id + " (reason=" + offReason + ")");
                 if (scope == DisabledPathOnly) Assert.AreEqual(SdkNotVerified, sdk, id + ": disabled-path-only rows must mark the SDK NOT_VERIFIED");
-                _rows.Add(id + ":" + cls + ":" + scope + ":" + sdk);
+                _rows.Add(id + "/" + cls + "/" + scope + "/" + sdk + (gateFields ?? string.Empty));
                 _log.Append("row.").Append(id).Append('=').Append(cls).Append(';').Append(scope).Append(';').Append(sdk).Append(';')
-                    .Append(policySource).Append(';').Append(cls == On ? "-" : offReason).Append('\n');
+                    .Append(gateFields ?? "-").Append(';').Append(policySource).Append(';').Append(cls == On || cls == GatePermits ? "-" : offReason)
+                    .Append('\n');
             }
 
             public void Finish(string caseName, string[] golden, params string[] required)
@@ -791,9 +856,11 @@ namespace Match3.Engine.Tests.Editor
 
         private static FeatureFlagRecord Flag(string game, LiveOpsFeature feature) => FeatureFlagRecord.Create(game, feature, 1, true, true);
 
-        private static TournamentEligibility Elig(string game, AgeCategory category) =>
+        private static TournamentEligibility Elig(string game, AgeCategory category) => Elig(game, category, AdultOptIn);
+
+        private static TournamentEligibility Elig(string game, AgeCategory category, ChildAccountPolicy policy) =>
             new TournamentEligibility(ChildProfile.Create(game, category, false),
-                ConsentRecord.Create(game, ConsentState.Granted, false, false), "DE", AdultOptIn);
+                ConsentRecord.Create(game, ConsentState.Granted, false, false), "DE", policy);
 
         private static ModeTemplate Sprint() => ModeTemplate.FromJson(
             "{\"schema\":\"alt-mode/1\",\"templateId\":\"m24.sprint\",\"version\":1,\"kind\":\"timeAttack\",\"rows\":6,\"columns\":6," +
@@ -861,19 +928,21 @@ namespace Match3.Engine.Tests.Editor
             new TournamentTemplate(id, Sprint(), start, start.AddDays(2), new[] { "DE" }, 5, TimeSpan.Zero, 2, "Coins",
                 new[] { new TournamentPrizeTier(1, 100) }, 777, 2000, TimeSpan.FromDays(7));
 
-        /// <summary>Adult opt-in single-player tournament [start, end) won with a verified run.</summary>
-        private static bool WonTournament(string game, string id, DateTime start, DateTime end)
+        /// <summary>Adult single-player tournament [start, start+2d) under the given social policy, entered with a verified
+        /// run that is accepted; returns the service so its public leaderboard can be read.</summary>
+        private static TournamentService RunTournament(string game, string id, DateTime start, ChildAccountPolicy policy, string handle)
         {
-            var template = new TournamentTemplate(id, Sprint(), start, end, new[] { "DE" }, 5, TimeSpan.Zero, 2, "Coins",
-                new[] { new TournamentPrizeTier(1, 100) }, 777, 2000, TimeSpan.FromDays(7));
-            var svc = new TournamentService(game, template, Matcher);
+            var svc = new TournamentService(game, TournamentTemplateFor(id, start), Matcher);
             var flag = Flag(game, LiveOpsFeature.TournamentMode);
-            Assert.IsTrue(svc.TryAdmit(Player, Elig(game, AgeCategory.Adult), true, "qa", flag, FeatureFlagPolicy.Default, start.AddHours(1), out var why), why);
-            var ticket = svc.IssueAttempt(Player, Elig(game, AgeCategory.Adult), flag, FeatureFlagPolicy.Default, start.AddHours(1), out why);
+            var elig = Elig(game, AgeCategory.Adult, policy);
+            Assert.IsTrue(svc.TryAdmit(Player, elig, true, handle, flag, FeatureFlagPolicy.Default, start.AddHours(1), out var why), why);
+            var ticket = svc.IssueAttempt(Player, elig, flag, FeatureFlagPolicy.Default, start.AddHours(1), out why);
             Assert.IsNotNull(ticket, why);
-            var run = PlayOneMatch(Caps(game, "timed", "endless"), template.Mode, ticket.Seed, FeatureFlagRecord.Create(game, LiveOpsFeature.TimedMode, 1, true, false));
-            return svc.Submit(ticket, 1000, run.Inputs, run.Score, ticket.ServerIssuedUtc.AddMinutes(2), _ => Elig(game, AgeCategory.Adult),
-                flag, FeatureFlagPolicy.Default) == TournamentSubmitStatus.Accepted;
+            var run = PlayOneMatch(Caps(game, "timed", "endless"), svc.Template.Mode, ticket.Seed,
+                FeatureFlagRecord.Create(game, LiveOpsFeature.TimedMode, 1, true, false));
+            Assert.AreEqual(TournamentSubmitStatus.Accepted, svc.Submit(ticket, 1000, run.Inputs, run.Score, ticket.ServerIssuedUtc.AddMinutes(2),
+                _ => elig, flag, FeatureFlagPolicy.Default));
+            return svc;
         }
 
         private static UiSurfaceState[] EverySurface(bool addUnregisteredCommand = false, bool omitLastRoute = false)
