@@ -22,6 +22,8 @@ namespace Match3.Engine.Runtime
         private RemoteVerifiedRelease _prepared;
         private string _preparedPath;
         private long _lastHighWater;
+        // The verified release the active pointer names, as last restored or committed by this instance.
+        private RemoteVerifiedRelease _active;
 
         public RemoteDurableActivationHost(string existingPrivateRoot,
             string gameId, RemotePlatform platform, RemoteChannel channel)
@@ -141,11 +143,17 @@ namespace Match3.Engine.Runtime
                 Directory.Move(_preparedPath, published);
                 // A crash between immutable directory rename and pointer
                 // exchange leaves an orphan, not a falsely active release.
+                // Persist the replaced release as the fallback only when it is known to this instance and is a
+                // safe fallback for the new one; otherwise fail closed (no fallback, packaged starter on corruption).
+                var keepPrevious = current != null && _active != null &&
+                    _active.SignedEnvelopeDigest == current.Digest &&
+                    RemoteReleasePlanner.IsSafeFallback(_prepared, _active);
                 var next = new Pointer(
                     _prepared.SignedEnvelopeDigest, _prepared.Manifest.Sequence,
-                    current == null ? "" : current.Digest);
+                    keepPrevious ? current.Digest : "");
                 WriteAtomicPointer(next);
                 _lastHighWater = highestSequence;
+                _active = _prepared;
                 _prepared = null;
                 _preparedPath = null;
                 return Task.FromResult(true);
@@ -167,6 +175,7 @@ namespace Match3.Engine.Runtime
                     throw new InvalidOperationException(
                         "Missing active pointer cannot erase existing high-water history.");
                 var pointer = ReadPointer(_activePointer);
+                _active = null;
                 if (pointer == null)
                     return new RemoteReleaseState(PartitionGame(),
                         PartitionPlatform(), PartitionChannel());
@@ -208,10 +217,21 @@ namespace Match3.Engine.Runtime
                     var fallback = new Pointer(
                         previous.SignedEnvelopeDigest, pointer.HighWater, "");
                     WriteAtomicPointer(fallback);
+                    _active = previous;
                     return new RemoteReleaseState(PartitionGame(),
                         PartitionPlatform(), PartitionChannel(), previous,
                         null, pointer.HighWater);
                 }
+                if (previous != null &&
+                    !RemoteReleasePlanner.IsSafeFallback(current, previous))
+                {
+                    // A pointer persisted before the known-bad fallback rule still names a release that the active
+                    // release disabled or corrected. Rewrite it so a later corruption cannot resurrect it.
+                    WriteAtomicPointer(new Pointer(current.SignedEnvelopeDigest,
+                        pointer.HighWater, ""));
+                    previous = null;
+                }
+                _active = current;
                 return new RemoteReleaseState(PartitionGame(),
                     PartitionPlatform(), PartitionChannel(), current,
                     previous, pointer.HighWater);

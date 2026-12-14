@@ -289,8 +289,12 @@ namespace Match3.Engine.Tests.Editor
             Assert.AreSame(v1, recovered.Result.Active);
             Assert.IsNull(recovered.Result.PreviousValid);
             Assert.AreEqual(2, recovered.Result.HighestSequence);
-            Assert.Throws<InvalidOperationException>(() => RemoteReleasePlanner.RecoverFromInvalidActive(recovered.Result, "v1"),
-                "no second rollback without a prior verified release");
+            // No second remote rollback without a prior verified release: the client falls back to the packaged
+            // starter and keeps the high-water (changed by the known-bad fallback fix; previously this threw).
+            var second = RemoteReleasePlanner.RecoverFromInvalidActive(recovered.Result, "v1");
+            Assert.AreEqual("patch.restored_packaged_starter", second.StatusKey);
+            Assert.IsNull(second.Result.Active, "no second rollback without a prior verified release");
+            Assert.AreEqual(2, second.Result.HighestSequence);
             var restoredAgain = RemoteReleasePlanner.Promote(recovered.Result, v1);
             Assert.IsFalse(restoredAgain.Applied);
             Assert.AreEqual("patch.no_update", restoredAgain.StatusKey);

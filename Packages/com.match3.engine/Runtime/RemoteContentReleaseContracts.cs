@@ -97,6 +97,12 @@ namespace Match3.Engine.Runtime
                 gameId, platform, channel) ||
                 previousValid.Manifest.Sequence > highestSequence))
                 throw new ArgumentException("Fallback release is foreign/newer than high-water.");
+            // A fallback whose content the active release disabled or corrected is known-bad: it is never kept, on any
+            // construction path (planner, durable host restore, platform hosts). Without a safe fallback, recovery
+            // and offline bootstrap use the packaged starter.
+            if (active != null && previousValid != null &&
+                !RemoteReleasePlanner.IsSafeFallback(active, previousValid))
+                previousValid = null;
             GameId = gameId;
             Platform = platform;
             Channel = channel;
@@ -127,6 +133,34 @@ namespace Match3.Engine.Runtime
 
     public static class RemoteReleasePlanner
     {
+        // ENG-M11-007 / ENG-M11-006 (QA-found, LFX-M10-009 drill): a release is a safe fallback for a newer signed
+        // release only if it does not serve content the newer release took away or corrected. For every signed meta
+        // command of the newer release:
+        //  - a disable (Enable=false, any kind): the fallback must disable the same item too;
+        //  - a signed level correction (DisabledLevel, Enable=true): the fallback must still hide that level, or
+        //    already carry the identical signed correction (same receipt).
+        // Newly enabled events/albums/offers are not corrections and keep the fallback. Fail closed otherwise:
+        // no fallback, so recovery and offline bootstrap use the packaged starter.
+        public static bool IsSafeFallback(RemoteVerifiedRelease newer,
+            RemoteVerifiedRelease fallback)
+        {
+            if (newer == null) throw new ArgumentNullException(nameof(newer));
+            if (fallback == null) return false;
+            var kept = fallback.Manifest.MetaCommands;
+            foreach (var cmd in newer.Manifest.MetaCommands)
+            {
+                if (cmd.Enable && cmd.Kind != RemoteMetaKind.DisabledLevel)
+                    continue;
+                var hidden = kept.Any(x => x.Kind == cmd.Kind && !x.Enable &&
+                    StringComparer.Ordinal.Equals(x.NeutralId, cmd.NeutralId));
+                var sameCorrection = cmd.Enable && kept.Any(x => x.Kind == cmd.Kind &&
+                    x.Enable && StringComparer.Ordinal.Equals(x.NeutralId, cmd.NeutralId) &&
+                    StringComparer.Ordinal.Equals(x.SourceReceiptId, cmd.SourceReceiptId));
+                if (!hidden && !sameCorrection) return false;
+            }
+            return true;
+        }
+
         public static RemoteActivationPlan Promote(RemoteReleaseState state,
             RemoteVerifiedRelease fullyVerified)
         {
@@ -157,10 +191,18 @@ namespace Match3.Engine.Runtime
             RemoteReleaseState state, string corruptedReleaseId)
         {
             if (state == null) throw new ArgumentNullException(nameof(state));
-            if (state.Active == null || state.PreviousValid == null ||
+            if (state.Active == null ||
                 state.Active.Manifest.ReleaseId != corruptedReleaseId)
                 throw new InvalidOperationException(
-                    "Rollback needs an identified invalid active and prior verified release.");
+                    "Rollback needs an identified invalid active release.");
+            // No safe prior release (none retained, or a later signed release disabled its content): leave no remote
+            // release active so offline bootstrap selects the packaged starter. The high-water never drops.
+            if (state.PreviousValid == null)
+                return new RemoteActivationPlan(
+                    new RemoteReleaseState(state.GameId,
+                        state.Platform, state.Channel,
+                        null, null, state.HighestSequence),
+                    true, "patch.restored_packaged_starter");
             return new RemoteActivationPlan(
                 new RemoteReleaseState(state.GameId,
                     state.Platform, state.Channel,
