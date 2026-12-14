@@ -48,10 +48,19 @@ def source_hash_at(repo, sha):
                          check=True, capture_output=True).stdout.decode("utf-8")
     files = [f for f in out.splitlines() if f.endswith(".cs") or f.endswith(".asmdef")]
     files.append("Packages/manifest.json")
-    lines = []
-    for rel in sorted(files):
-        blob = subprocess.run(["git", "-C", repo, "cat-file", "blob", sha + ":" + rel],
-                              check=True, capture_output=True).stdout
+    files = sorted(files)
+    request = "".join(sha + ":" + rel + "\n" for rel in files).encode("utf-8")
+    data = subprocess.run(["git", "-C", repo, "cat-file", "--batch"], input=request,
+                          check=True, capture_output=True).stdout
+    lines, pos = [], 0
+    for rel in files:
+        end = data.index(b"\n", pos)
+        header = data[pos:end].split(b" ")
+        if len(header) != 3 or header[1] != b"blob":
+            raise subprocess.CalledProcessError(1, "git cat-file --batch", output=data[pos:end])
+        size = int(header[2])
+        blob = data[end + 1:end + 1 + size]
+        pos = end + 1 + size + 1
         lines.append(rel + "\0" + hashlib.sha256(blob.replace(b"\r\n", b"\n")).hexdigest() + "\n")
     return hashlib.sha256("".join(lines).encode("utf-8")).hexdigest()
 
